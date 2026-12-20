@@ -1,6 +1,6 @@
 import pathlib, sys, unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
-from prepare import replace_updater, patch_unsigned_build, patch_unsigned_profile_partial, patch_generated_display_name, START, END
+from prepare import replace_updater, patch_unsigned_build, patch_unsigned_profile_partial, patch_generated_display_name, patch_standalone_launch, patch_standalone_passcode, START, END
 
 class PatchTest(unittest.TestCase):
     def test_replacement(self):
@@ -41,6 +41,37 @@ class PatchTest(unittest.TestCase):
         self.assertEqual(result.split('name = "TelegramInfoPlist"')[0], src.split('name = "TelegramInfoPlist"')[0])
         with self.assertRaises(ValueError):
             patch_generated_display_name(src.replace('name = "TelegramInfoPlist"', 'name = "Other"'))
+    def test_standalone_passcode_preserves_shared_group(self):
+        src = """    public let keychainScope: String?
+    public init(keychainScope: String? = nil) {
+        self.keychainScope = keychainScope
+        if let current = self.configuration {
+        return configuration.appGroupIdentifier
+"""
+        result = patch_standalone_passcode(src)
+        self.assertIn("configuration.privateStorageAccessGroup ?? configuration.appGroupIdentifier", result)
+        self.assertIn("configuration.processRole == .mainApp", result)
+        self.assertIn("privateAccessGroup?() == group", result)
+        with self.assertRaises(ValueError):
+            patch_standalone_passcode("")
+    def test_standalone_launch_requires_actual_keychain_group(self):
+        src = """        try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService), privateAccessGroup: {
+            BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)
+        })
+        let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
+        configuration.sharedContainerIdentifier = appGroupName
+    private var pendingUrlSessionBackgroundEventsCompletion: (() -> Void)?
+            self.mainWindow?.presentNative(UIAlertController(title: nil, message: "Error 2", preferredStyle: .alert))
+        self.window?.makeKeyAndVisible()
+"""
+        result = patch_standalone_launch(src)
+        self.assertIn("if maybeAppGroupUrl == nil", result)
+        self.assertIn("privateStorageAccessGroup: standaloneAccessGroup", result)
+        self.assertIn("BuildConfig.keychainAccessGroup", result)
+        self.assertIn("AG-02", result)
+        self.assertIn("rootViewController?.present(alert", result)
+        with self.assertRaises(ValueError):
+            patch_standalone_launch(src.replace("Error 2", "changed"))
     def test_fail_closed(self):
         for src in ("", START + END, END + START, START + START + END):
             with self.assertRaises(ValueError):
