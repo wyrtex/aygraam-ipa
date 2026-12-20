@@ -53,6 +53,20 @@ def patch_unsigned_profile_partial(source):
             + "        return struct(bundle_files = [])\n\n"
             + source[last:])
 
+def patch_generated_display_name(source):
+    # Telegram's Bazel ios_application consumes TelegramInfoPlist, not the legacy Info.plist.
+    pattern = r'(?ms)^plist_fragment\(\s*\n\s*name = "TelegramInfoPlist",.*?^\)'
+    matches = list(re.finditer(pattern, source))
+    if len(matches) != 1:
+        raise ValueError("Cannot find exactly one TelegramInfoPlist fragment")
+    match = matches[0]
+    fragment = match.group()
+    original = r'(<key>CFBundleDisplayName</key>\s*<string>)Telegram(</string>)'
+    renamed, count = re.subn(original, r'\g<1>AyGraam\g<2>', fragment)
+    if count != 1:
+        raise ValueError("Generated display name changed; review before building")
+    return source[:match.start()] + renamed + source[match.end():]
+
 def patch_tree(root, unsigned=False):
     path = root / "submodules/TelegramUI/Sources/AppDelegate.swift"
     method = (ROOT / "patches/update-method.swift").read_text()
@@ -63,6 +77,8 @@ def patch_tree(root, unsigned=False):
     if text.count(old) != 1:
         raise ValueError("Upstream display name changed")
     plist.write_text(text.replace(old, "<string>AyGraam</string>", 1))
+    bazel_build = root / "Telegram/BUILD"
+    bazel_build.write_text(patch_generated_display_name(bazel_build.read_text()))
     if unsigned:
         make = root / "build-system/Make/Make.py"
         make.write_text(patch_unsigned_build(make.read_text()))

@@ -83,23 +83,46 @@ jobs:
             --buildNumber="$((100000 + GITHUB_RUN_NUMBER))" \
             --configuration=release_arm64 \
             --outputBuildArtifactsPath="$RUNNER_TEMP/aygraam-build"
-      - name: Verify and stage IPA
+      - name: Stage compiled IPA
         run: |
           set -eu
-          mkdir -p dist
-          cp "$RUNNER_TEMP/aygraam-build/Telegram.ipa" dist/AyGraam.ipa
+          mkdir -p raw
+          cp "$RUNNER_TEMP/aygraam-build/Telegram.ipa" raw/AyGraam.ipa
+          test -s raw/AyGraam.ipa
+      - uses: actions/upload-artifact@v6
+        with:
+          name: AyGraam-IPA-unverified
+          path: raw/AyGraam.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Remove temporary configuration
+        if: always()
+        run: rm -f "$RUNNER_TEMP/aygraam-config.json"
+  verify:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      AYGRAAM_BUNDLE_ID: ${{ vars.AYGRAAM_BUNDLE_ID || 'net.aygraam.ios' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: AyGraam-IPA-unverified
+          path: dist
+      - name: Verify IPA metadata and integrity
+        run: |
+          set -eu
           python3 scripts/verify_ipa.py dist/AyGraam.ipa "$AYGRAAM_BUNDLE_ID" > dist/build-number.txt
-          (cd dist && shasum -a 256 AyGraam.ipa > AyGraam.ipa.sha256)
+          (cd dist && sha256sum AyGraam.ipa > AyGraam.ipa.sha256)
       - uses: actions/upload-artifact@v6
         with:
           name: AyGraam-IPA
           path: dist/
           if-no-files-found: error
-      - name: Remove temporary configuration
-        if: always()
-        run: rm -f "$RUNNER_TEMP/aygraam-config.json"
+          compression-level: 0
   release:
-    needs: build
+    needs: verify
     if: (github.event_name == 'workflow_dispatch' && inputs.publish) || (github.event_name == 'push' && vars.AYGRAAM_AUTO_PUBLISH == 'true')
     runs-on: ubuntu-latest
     permissions:
