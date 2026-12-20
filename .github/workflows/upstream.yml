@@ -1,0 +1,27 @@
+name: Check Telegram upstream
+on:
+  schedule:
+    - cron: '15 5 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Report new upstream version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          pinned=$(python3 -c 'import json; print(json.load(open("upstream.json"))["app"])')
+          latest=$(gh api repos/TelegramMessenger/Telegram-iOS/contents/versions.json --jq .content | base64 -d | python3 -c 'import json,sys; print(json.load(sys.stdin)["app"])')
+          if [ "$latest" = "$pinned" ]; then exit 0; fi
+          title="Upstream Telegram iOS $latest"
+          existing=$(gh issue list --state all --limit 100 --json title --jq '.[].title' | grep -Fx "$title" || true)
+          if [ -z "$existing" ]; then
+            gh issue create --title "$title" --body "Current pin: $pinned. Upstream: $latest. Review source changes, update upstream.json, run test build before publishing."
+          fi

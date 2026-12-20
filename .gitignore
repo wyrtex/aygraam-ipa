@@ -1,0 +1,7 @@
+upstream/
+*.ipa
+*.p12
+*.mobileprovision
+__pycache__/
+*.pyc
+build-config.json
