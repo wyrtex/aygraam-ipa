@@ -1,4 +1,4 @@
-name: Build IPA
+name: Build IPA for ESign
 on:
   workflow_dispatch:
     inputs:
@@ -20,45 +20,33 @@ concurrency:
   group: aygraam-build
   cancel-in-progress: false
 jobs:
-  test:
+  preflight:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - run: python3 -m unittest discover -s tests -v
+      - uses: actions/checkout@v5
+      - name: Run patch tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Verify application API configuration
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          api_id = os.environ.get("TG_API_ID", "")
+          api_hash = os.environ.get("TG_API_HASH", "")
+          if not api_id.isdigit() or int(api_id) <= 0 or not re.fullmatch(r"[a-fA-F0-9]{32}", api_hash):
+              raise SystemExit("Set TG_API_ID and TG_API_HASH in repository Actions secrets. These identify the app, not the user's login.")
+          PY
   build:
-    needs: test
-    runs-on: ${{ vars.AYGRAAM_RUNNER || 'macos-latest' }}
+    needs: preflight
+    runs-on: ${{ vars.AYGRAAM_RUNNER || 'xcode-27' }}
     timeout-minutes: 360
     env:
-      TG_API_ID: ${{ secrets.TG_API_ID }}
-      TG_API_HASH: ${{ secrets.TG_API_HASH }}
-      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       AYGRAAM_BUNDLE_ID: ${{ vars.AYGRAAM_BUNDLE_ID || 'net.aygraam.ios' }}
-      SIGNING_P12_BASE64: ${{ secrets.SIGNING_P12_BASE64 }}
-      SIGNING_P12_PASSWORD: ${{ secrets.SIGNING_P12_PASSWORD }}
-      PROFILES_ZIP_BASE64: ${{ secrets.PROFILES_ZIP_BASE64 }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Check required configuration
-        id: config
-        shell: bash
-        run: |
-          set -eu
-          missing=0
-          for var in TG_API_ID TG_API_HASH APPLE_TEAM_ID SIGNING_P12_BASE64 SIGNING_P12_PASSWORD PROFILES_ZIP_BASE64; do
-            if [ -z "${!var}" ]; then
-              echo "::warning::Missing Actions secret $var"
-              missing=1
-            fi
-          done
-          if [ "$missing" = 1 ]; then
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then exit 1; fi
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          fi
+      - uses: actions/checkout@v5
       - name: Fetch pinned source
-        if: steps.config.outputs.ready == 'true'
         run: |
           set -eu
           ref=$(python3 -c 'import json; print(json.load(open("upstream.json"))["ref"])')
@@ -68,95 +56,56 @@ jobs:
           git -C upstream checkout --detach FETCH_HEAD
           git -C upstream submodule update --init --recursive --jobs 8
       - name: Select required Xcode
-        if: steps.config.outputs.ready == 'true'
         run: |
           set -eu
           required=$(python3 -c 'import json; print(json.load(open("upstream/versions.json"))["xcode"])')
           for xcode in /Applications/Xcode*.app; do
             if [ "$(DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version | head -1)" = "Xcode $required" ]; then
               sudo xcode-select -s "$xcode/Contents/Developer"
+              xcodebuild -version
               exit 0
             fi
           done
           echo "::error::Required Xcode $required is unavailable. Set AYGRAAM_RUNNER to an appropriate macOS runner."
           exit 1
-      - name: Apply AyGraam patch and configuration
-        if: steps.config.outputs.ready == 'true'
-        run: python3 scripts/prepare.py upstream --config "$RUNNER_TEMP/aygraam-config.json"
-      - name: Install signing identities and profiles
-        if: steps.config.outputs.ready == 'true'
-        shell: bash
-        run: |
-          set -eu
-          python3 - <<'PY'
-          import base64, os, pathlib, zipfile
-          from io import BytesIO
-          root = pathlib.Path(os.environ["RUNNER_TEMP"])
-          (root / "signing.p12").write_bytes(base64.b64decode(os.environ["SIGNING_P12_BASE64"], validate=True))
-          out = root / "aygraam-signing" / "profiles"
-          out.mkdir(parents=True, exist_ok=True)
-          with zipfile.ZipFile(BytesIO(base64.b64decode(os.environ["PROFILES_ZIP_BASE64"], validate=True))) as z:
-              for f in z.infolist():
-                  p = pathlib.PurePosixPath(f.filename)
-                  if not f.is_dir() and p.suffix == ".mobileprovision":
-                      if (out / p.name).exists(): raise ValueError("Duplicate profile name")
-                      (out / p.name).write_bytes(z.read(f))
-          if not list(out.glob("*.mobileprovision")): raise ValueError("Missing provisioning profiles")
-          PY
-          keychain="$RUNNER_TEMP/aygraam.keychain-db"
-          password=$(openssl rand -hex 24)
-          security create-keychain -p "$password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          security import "$RUNNER_TEMP/signing.p12" -P "$SIGNING_P12_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
-          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
-          for profile in "$RUNNER_TEMP"/aygraam-signing/profiles/*.mobileprovision; do
-            security cms -D -i "$profile" > "$RUNNER_TEMP/profile.plist"
-            uuid=$(/usr/libexec/PlistBuddy -c 'Print UUID' "$RUNNER_TEMP/profile.plist")
-            for dir in "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
-              mkdir -p "$dir"
-              cp "$profile" "$dir/$uuid.mobileprovision"
-            done
-          done
-      - name: Compile
-        if: steps.config.outputs.ready == 'true'
+      - name: Apply patches and unsigned build configuration
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          AYGRAAM_TEAM_ID: ${{ vars.AYGRAAM_TEAM_ID }}
+        run: python3 scripts/prepare.py upstream --unsigned --config "$RUNNER_TEMP/aygraam-config.json"
+      - name: Compile unsigned arm64 device IPA
         working-directory: upstream
         run: |
           python3 build-system/Make/Make.py --cacheDir="$HOME/telegram-bazel-cache" build \
             --configurationPath="$RUNNER_TEMP/aygraam-config.json" \
-            --codesigningInformationPath="$RUNNER_TEMP/aygraam-signing" \
+            --xcodeManagedCodesigning \
             --buildNumber="$((100000 + GITHUB_RUN_NUMBER))" \
-            --configuration=release_arm64
+            --configuration=release_arm64 \
+            --outputBuildArtifactsPath="$RUNNER_TEMP/aygraam-build"
       - name: Verify and stage IPA
-        if: steps.config.outputs.ready == 'true'
         run: |
           set -eu
           mkdir -p dist
-          cp upstream/build/artifacts/Telegram.ipa dist/AyGraam.ipa
+          cp "$RUNNER_TEMP/aygraam-build/Telegram.ipa" dist/AyGraam.ipa
           python3 scripts/verify_ipa.py dist/AyGraam.ipa "$AYGRAAM_BUNDLE_ID" > dist/build-number.txt
           (cd dist && shasum -a 256 AyGraam.ipa > AyGraam.ipa.sha256)
-      - uses: actions/upload-artifact@v4
-        if: steps.config.outputs.ready == 'true'
+      - uses: actions/upload-artifact@v6
         with:
           name: AyGraam-IPA
           path: dist/
           if-no-files-found: error
-      - name: Clean signing material
+      - name: Remove temporary configuration
         if: always()
-        run: |
-          security delete-keychain "$RUNNER_TEMP/aygraam.keychain-db" || true
-          rm -rf "$RUNNER_TEMP/aygraam-signing" "$RUNNER_TEMP/signing.p12" "$RUNNER_TEMP/aygraam-config.json" "$RUNNER_TEMP/profile.plist"
-    outputs:
-      built: ${{ steps.config.outputs.ready }}
+        run: rm -f "$RUNNER_TEMP/aygraam-config.json"
   release:
     needs: build
-    if: needs.build.outputs.built == 'true' && ((github.event_name == 'workflow_dispatch' && inputs.publish) || (github.event_name == 'push' && vars.AYGRAAM_AUTO_PUBLISH == 'true'))
+    if: (github.event_name == 'workflow_dispatch' && inputs.publish) || (github.event_name == 'push' && vars.AYGRAAM_AUTO_PUBLISH == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: AyGraam-IPA
           path: dist
@@ -170,4 +119,4 @@ jobs:
           sha256sum -c AyGraam.ipa.sha256
           number=$(cat build-number.txt)
           [[ "$number" =~ ^[0-9]+$ ]]
-          gh release create "build-$number" AyGraam.ipa AyGraam.ipa.sha256 --target "$GITHUB_SHA" --title "AyGraam build $number" --notes "Сборка AyGraam $number. Установка требует подходящей подписи. Исходный код: $GITHUB_SHA." --latest
+          gh release create "build-$number" AyGraam.ipa AyGraam.ipa.sha256 --target "$GITHUB_SHA" --title "AyGraam build $number" --notes "Сборка AyGraam $number. IPA требует подписи на устройстве. Исходный код: $GITHUB_SHA." --latest

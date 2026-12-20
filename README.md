@@ -8,15 +8,14 @@
 - GitHub Actions для сборки IPA и отдельная ежедневная проверка обновлений upstream;
 - защита от публикации повреждённого IPA и тесты патча.
 
-## Настройка сборки
-В Settings → Secrets and variables → Actions добавьте репозиторные secrets:
-- `TG_API_ID` и `TG_API_HASH` — свои данные приложения из https://my.telegram.org/apps.
-- `APPLE_TEAM_ID` — Team ID подписи.
-- `SIGNING_P12_BASE64` — PKCS#12 сертификат с приватным ключом в Base64.
-- `SIGNING_P12_PASSWORD` — пароль сертификата.
-- `PROFILES_ZIP_BASE64` — ZIP в Base64, содержащий папку profiles с корректными mobileprovision для приложения и расширений. Bundle ID по умолчанию `net.aygraam.ios`. Не публикуйте ключи или профили в репозитории.
+## Настройка сборки для ESign
 
-При необходимости укажите Actions variable `AYGRAAM_BUNDLE_ID` и `AYGRAAM_RUNNER` (macOS runner с точной версией Xcode из versions.json). Bundle ID и Team ID должны оставаться совместимыми между версиями. Запустите Build IPA вручную. По умолчанию создаётся тестовый artifact; публикация в Releases требует включить publish и проверить брендинг, подпись и работу клиента. IPA для ESign требует совместимой переподписи; автоматическая установка без подтверждения iOS не обещается.
+1. Откройте https://my.telegram.org/apps и создайте приложение Telegram. Полученные `api_id` и `api_hash` относятся к AyGraam, а не к входу пользователя: приложение сохраняет штатную авторизацию по номеру телефона, коду и паролю 2FA.
+2. В [Settings → Secrets and variables → Actions](https://github.com/wyrtex/aygraam-ipa/settings/secrets/actions) создайте два repository secrets: `TG_API_ID` и `TG_API_HASH`. Не публикуйте их в исходном коде.
+3. В [Actions](https://github.com/wyrtex/aygraam-ipa/actions/workflows/build.yml) запустите Build IPA for ESign → Run workflow (или отправьте новый коммит). При отсутствии параметров workflow завершится ошибкой на проверке, а не ложным успехом.
+4. После успешной сборки откройте Artifacts → AyGraam-IPA, распакуйте ZIP и подпишите AyGraam.ipa в ESign.
+
+CI не требует сертификат Apple, P12 и provisioning profiles: используется режим упаковки неподписанного IPA для arm64 с последующей подписью в ESign. Это новый экспериментальный способ сборки; фактическая совместимость с ESign, расширениями, push и группами приложений проверяется на устройстве. Можно указать переменную `AYGRAAM_TEAM_ID`, если известен реальный Team ID будущей подписи, а также `AYGRAAM_BUNDLE_ID` (по умолчанию net.aygraam.ios) и `AYGRAAM_RUNNER` (по умолчанию xcode-27). Публикация Releases доступна через ручной флаг publish после проверки; автообновление проверяет именно стабильные опубликованные релизы.
 
 ## Обновления
 Клиент проверяет последний опубликованный стабильный релиз, тег которого имеет вид build-N, и сравнивает N с CFBundleVersion. Окно обновления ведёт в Releases, где доступен IPA. Ежедневный upstream monitor сообщает о новой версии в issue; исходники закрепляются до проверки компиляции и совместимости. Автоматическая бесконтрольная подмена исходников и установка IPA не выполняются.

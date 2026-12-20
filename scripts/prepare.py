@@ -16,7 +16,25 @@ def replace_updater(source, method):
         raise ValueError("Unexpected updater implementation")
     return source[:start] + method.rstrip() + "\n\n" + source[end:]
 
-def patch_tree(root):
+def patch_unsigned_build(source):
+    """Build a device IPA without a distribution signature. ESign signs it later."""
+    start = "def build(bazel, arguments):"
+    end = "    bazel_command_line.invoke_build()"
+    if source.count(start) != 1:
+        raise ValueError("Upstream build entry point changed")
+    index = source.index(start)
+    tail = source[index:]
+    if end not in tail:
+        raise ValueError("Upstream Bazel invocation changed")
+    # Use the upstream provisioning-profile flag and rules_apple sign-later mode.
+    replacement = (
+        "    bazel_command_line.set_disable_provisioning_profiles()\n"
+        "    bazel_command_line.common_build_args.append('--features=disable_legacy_signing')\n"
+        + end
+    )
+    return source[:index] + tail.replace(end, replacement, 1)
+
+def patch_tree(root, unsigned=False):
     path = root / "submodules/TelegramUI/Sources/AppDelegate.swift"
     method = (ROOT / "patches/update-method.swift").read_text()
     path.write_text(replace_updater(path.read_text(), method))
@@ -26,14 +44,19 @@ def patch_tree(root):
     if text.count(old) != 1:
         raise ValueError("Upstream display name changed")
     plist.write_text(text.replace(old, "<string>AyGraam</string>", 1))
+    if unsigned:
+        make = root / "build-system/Make/Make.py"
+        make.write_text(patch_unsigned_build(make.read_text()))
 
 def config(root, output):
     template = root / "build-system/template_minimal_development_configuration.json"
     data = json.loads(template.read_text())
-    api_id, api_hash, team = [os.environ.get(k, "") for k in ("TG_API_ID", "TG_API_HASH", "APPLE_TEAM_ID")]
+    api_id, api_hash = [os.environ.get(k, "") for k in ("TG_API_ID", "TG_API_HASH")]
+    # A local unsigned build does not have a signing team. ESign replaces the signature.
+    team = os.environ.get("AYGRAAM_TEAM_ID") or "0000000000"
     bundle = os.environ.get("AYGRAAM_BUNDLE_ID") or "net.aygraam.ios"
     if not api_id.isdigit() or int(api_id) <= 0 or not re.fullmatch(r"[a-fA-F0-9]{32}", api_hash) or not re.fullmatch(r"[A-Z0-9]{10}", team):
-        raise ValueError("Configure TG_API_ID, TG_API_HASH, APPLE_TEAM_ID in Actions secrets")
+        raise ValueError("Configure TG_API_ID and TG_API_HASH in Actions secrets; check optional AYGRAAM_TEAM_ID")
     if not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", bundle):
         raise ValueError("Invalid bundle identifier")
     data.update(bundle_id=bundle, api_id=api_id, api_hash=api_hash, team_id=team,
@@ -46,7 +69,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("upstream", type=pathlib.Path)
     parser.add_argument("--config", type=pathlib.Path)
+    parser.add_argument("--unsigned", action="store_true")
     args = parser.parse_args()
-    patch_tree(args.upstream)
+    patch_tree(args.upstream, unsigned=args.unsigned)
     if args.config:
         config(args.upstream, args.config)
