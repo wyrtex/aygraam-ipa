@@ -1,6 +1,6 @@
 import pathlib, sys, unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
-from prepare import replace_updater, patch_unsigned_build, START, END
+from prepare import replace_updater, patch_unsigned_build, patch_unsigned_profile_partial, START, END
 
 class PatchTest(unittest.TestCase):
     def test_replacement(self):
@@ -14,6 +14,20 @@ class PatchTest(unittest.TestCase):
         self.assertTrue(patched.startswith("def other():\n    bazel_command_line.invoke_build()"))
         with self.assertRaises(ValueError):
             patch_unsigned_build("def build(bazel, arguments):\n    pass")
+    def test_unsigned_profile_partial(self):
+        src = """def _provisioning_profile_partial_impl():
+    if not profile_artifact:
+        fail("Building for device, but no provisioning_profile attribute was set.")
+
+    # Create intermediate file with proper name for the binary.
+    actions.symlink()
+"""
+        result = patch_unsigned_profile_partial(src)
+        self.assertIn("return struct(bundle_files = [])", result)
+        self.assertNotIn("fail(", result)
+        self.assertIn("actions.symlink()", result)
+        with self.assertRaises(ValueError):
+            patch_unsigned_profile_partial(src.replace("fail(", "other("))
     def test_fail_closed(self):
         for src in ("", START + END, END + START, START + START + END):
             with self.assertRaises(ValueError):

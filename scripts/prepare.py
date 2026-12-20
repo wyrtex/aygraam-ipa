@@ -34,6 +34,25 @@ def patch_unsigned_build(source):
     )
     return source[:index] + tail.replace(end, replacement, 1)
 
+def patch_unsigned_profile_partial(source):
+    """Omit embedded.mobileprovision from the unsigned artifact only.
+
+    This local build patch does not sign the application or change iOS validation.
+    ESign must supply the real profile and signature when installing it.
+    """
+    start = "    if not profile_artifact:\n"
+    end = "    # Create intermediate file with proper name for the binary."
+    error = "Building for device, but no provisioning_profile attribute was set."
+    if source.count(start) != 1 or source.count(end) != 1:
+        raise ValueError("Upstream provisioning profile rule changed; review before building")
+    first, last = source.index(start), source.index(end)
+    if first >= last or error not in source[first:last] or "fail(" not in source[first:last]:
+        raise ValueError("Unexpected missing-profile handling")
+    return (source[:first] + start
+            + "        # AyGraam sign-later build: the installer embeds the real profile.\n"
+            + "        return struct(bundle_files = [])\n\n"
+            + source[last:])
+
 def patch_tree(root, unsigned=False):
     path = root / "submodules/TelegramUI/Sources/AppDelegate.swift"
     method = (ROOT / "patches/update-method.swift").read_text()
@@ -47,6 +66,8 @@ def patch_tree(root, unsigned=False):
     if unsigned:
         make = root / "build-system/Make/Make.py"
         make.write_text(patch_unsigned_build(make.read_text()))
+        profile_rule = root / "build-system/bazel-rules/rules_apple/apple/internal/partials/provisioning_profile.bzl"
+        profile_rule.write_text(patch_unsigned_profile_partial(profile_rule.read_text()))
 
 def config(root, output):
     template = root / "build-system/template_minimal_development_configuration.json"
