@@ -1,6 +1,6 @@
 import pathlib, sys, unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
-from prepare import replace_updater, patch_unsigned_build, patch_unsigned_profile_partial, patch_generated_display_name, patch_standalone_launch, patch_standalone_passcode, START, END
+from prepare import replace_updater, patch_unsigned_build, patch_unsigned_profile_partial, patch_generated_display_name, patch_standalone_launch, patch_standalone_passcode, patch_diagnostic_plist, patch_startup_scene, mark_before, START, END
 
 class PatchTest(unittest.TestCase):
     def test_replacement(self):
@@ -72,6 +72,27 @@ class PatchTest(unittest.TestCase):
         self.assertIn("rootViewController?.present(alert", result)
         with self.assertRaises(ValueError):
             patch_standalone_launch(src.replace("Error 2", "changed"))
+    def test_diagnostic_plist(self):
+        src = 'plist_fragment(\n    name = "TelegramInfoPlist",\n    <key>UIFileSharingEnabled</key>\n    <false/>\n)\n'
+        result = patch_diagnostic_plist(src)
+        self.assertIn("<key>UIFileSharingEnabled</key>\n    <true/>", result)
+        self.assertIn("<key>LSSupportsOpeningDocumentsInPlace</key>\n    <true/>", result)
+        with self.assertRaises(ValueError):
+            patch_diagnostic_plist(src.replace("TelegramInfoPlist", "Other"))
+    def test_diagnostic_mark_fail_closed(self):
+        anchor = "        execute()"
+        self.assertEqual(mark_before(anchor, anchor, "A01 test"), '        AyGraamStartupTrace.mark("A01 test")\n' + anchor)
+        with self.assertRaises(ValueError):
+            mark_before(anchor + anchor, anchor, "A01 test")
+    def test_early_log_and_privacy(self):
+        root = pathlib.Path(__file__).resolve().parents[1]
+        main = (root / "patches/startup-main.m").read_text()
+        swift = (root / "patches/startup-diagnostics.swift").read_text()
+        self.assertLess(main.index("M00 main entered"), main.index("return UIApplicationMain"))
+        self.assertIn("AyGraam-startup-previous.log", main)
+        self.assertIn("options: .atomic", swift)
+        self.assertIn("static func finish", swift)
+        self.assertNotIn("apiHash", swift)
     def test_fail_closed(self):
         for src in ("", START + END, END + START, START + START + END):
             with self.assertRaises(ValueError):
@@ -79,3 +100,4 @@ class PatchTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

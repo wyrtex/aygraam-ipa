@@ -24,6 +24,11 @@ def verify_ipa(path, expected_id):
             raise ValueError(f"Incorrect bundle ID: expected {expected_id!r}, got {bundle!r}")
         if not build.isdigit():
             raise ValueError(f"Build must be numeric, got {build!r}")
+        if data.get("UIFileSharingEnabled") is not True or data.get("LSSupportsOpeningDocumentsInPlace") is not True:
+            raise ValueError("Startup diagnostic log is not accessible in Files")
+        scene_entries = data.get("UIApplicationSceneManifest", {}).get("UISceneConfigurations", {}).get("UIWindowSceneSessionRoleApplication", [])
+        if not any(entry.get("UISceneDelegateClassName") == "SceneDelegate" for entry in scene_entries):
+            raise ValueError("Missing main UIKit SceneDelegate configuration")
         bad_file = archive.testzip()
         if bad_file is not None:
             raise ValueError(f"Corrupted IPA entry: {bad_file!r}")
@@ -34,3 +39,4 @@ if __name__ == "__main__":
         print(verify_ipa(sys.argv[1], sys.argv[2]))
     except (ValueError, OSError, zipfile.BadZipFile) as exc:
         raise SystemExit(str(exc))
+

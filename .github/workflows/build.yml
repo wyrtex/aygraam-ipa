@@ -81,6 +81,7 @@ jobs:
         run: |
           if [ -n "$CACHE_KEY" ] && command -v gpg >/dev/null; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "Encrypted compilation cache enabled."
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             echo "Compiled cache disabled; set AYGRAAM_CACHE_KEY to a strong random secret to enable encrypted caching."
@@ -90,7 +91,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ~/aygraam-ci-cache/disk.tar.gpg
-          key: aygraam-disk-v1-${{ runner.arch }}-${{ hashFiles('upstream.json') }}-${{ github.run_id }}
+          key: aygraam-disk-v1-${{ runner.arch }}-${{ hashFiles('upstream.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: aygraam-disk-v1-${{ runner.arch }}-${{ hashFiles('upstream.json') }}-
       - name: Decrypt disk cache
         if: steps.cache_config.outputs.enabled == 'true'
@@ -114,6 +115,15 @@ jobs:
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
           AYGRAAM_TEAM_ID: ${{ vars.AYGRAAM_TEAM_ID }}
         run: python3 scripts/prepare.py upstream --unsigned --config "$RUNNER_TEMP/aygraam-config.json"
+      - name: Precheck diagnostic source syntax
+        run: |
+          set -eu
+          sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun swiftc -frontend -parse -target arm64-apple-ios16.0 -sdk "$sdk" \
+            upstream/submodules/TelegramUI/Sources/AppDelegate.swift \
+            upstream/submodules/TelegramUI/Sources/SceneDelegate.swift \
+            upstream/submodules/TelegramUI/Sources/SharedAccountContext.swift
+          xcrun --sdk iphoneos clang -fsyntax-only -fobjc-arc -target arm64-apple-ios16.0 -isysroot "$sdk" upstream/Telegram/Telegram-iOS/main.m
       - name: Compile unsigned arm64 device IPA
         working-directory: upstream
         run: |
@@ -138,7 +148,7 @@ jobs:
           retention-days: 7
       - name: Encrypt compiled cache
         id: seal_cache
-        if: steps.cache_config.outputs.enabled == 'true'
+        if: ${{ !cancelled() && steps.cache_config.outputs.enabled == 'true' }}
         env:
           CACHE_KEY: ${{ secrets.AYGRAAM_CACHE_KEY }}
         continue-on-error: true
@@ -161,14 +171,15 @@ jobs:
           tar -cf "$RUNNER_TEMP/aygraam-cache.tar" -C "$HOME" telegram-bazel-cache
           printf '%s\n' "$CACHE_KEY" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --symmetric --cipher-algo AES256 --compress-algo none --output "$HOME/aygraam-ci-cache/disk.tar.gpg" "$RUNNER_TEMP/aygraam-cache.tar"
           rm -f "$RUNNER_TEMP/aygraam-cache.tar"
+          echo "Encrypted build cache ready: $(du -h "$HOME/aygraam-ci-cache/disk.tar.gpg" | cut -f1)"
           echo "ready=true" >> "$GITHUB_OUTPUT"
       - name: Save encrypted compiled cache
-        if: steps.seal_cache.outputs.ready == 'true'
+        if: ${{ !cancelled() && steps.seal_cache.outputs.ready == 'true' }}
         uses: actions/cache/save@v5
         continue-on-error: true
         with:
           path: ~/aygraam-ci-cache/disk.tar.gpg
-          key: aygraam-disk-v1-${{ runner.arch }}-${{ hashFiles('upstream.json') }}-${{ github.run_id }}
+          key: aygraam-disk-v1-${{ runner.arch }}-${{ hashFiles('upstream.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Remove temporary configuration
         if: always()
         run: rm -f "$RUNNER_TEMP/aygraam-config.json" "$RUNNER_TEMP/aygraam-cache.tar"
@@ -219,3 +230,4 @@ jobs:
           number="$VERIFIED_NUMBER"
           [[ "$number" =~ ^[0-9]+$ ]]
           gh release create "build-$number" AyGraam.ipa --target "$GITHUB_SHA" --title "AyGraam build $number" --notes "Сборка AyGraam $number. IPA требует подписи на устройстве. Исходный код: $GITHUB_SHA. SHA-256: $VERIFIED_SHA." --latest
+
