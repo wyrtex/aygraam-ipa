@@ -1,10 +1,11 @@
+import argparse
 import pathlib
 import plistlib
 import re
 import sys
 import zipfile
 
-def verify_ipa(path, expected_id):
+def verify_ipa(path, expected_id, require_packaging_signature=False):
     with zipfile.ZipFile(path) as archive:
         paths = [p for p in archive.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", p)]
         if len(paths) != 1:
@@ -29,14 +30,34 @@ def verify_ipa(path, expected_id):
         scene_entries = data.get("UIApplicationSceneManifest", {}).get("UISceneConfigurations", {}).get("UIWindowSceneSessionRoleApplication", [])
         if not any(entry.get("UISceneDelegateClassName") == "SceneDelegate" for entry in scene_entries):
             raise ValueError("Missing main UIKit SceneDelegate configuration")
+        if require_packaging_signature:
+            app = pathlib.PurePosixPath(paths[0]).parent
+            for name in ("embedded.mobileprovision", "_CodeSignature/CodeResources"):
+                entry = str(app / name)
+                if entry not in archive.namelist() or archive.getinfo(entry).file_size == 0:
+                    raise ValueError("Missing upstream build-only signing metadata: " + name)
+            # Every embedded app/extension must retain AyGraam's own identity.
+            for entry in archive.namelist():
+                if entry == paths[0] or not entry.startswith(str(app) + "/"):
+                    continue
+                if not re.search(r"\.(appex|app)/Info\.plist$", entry):
+                    continue
+                info = plistlib.loads(archive.read(entry))
+                if not info.get("CFBundleIdentifier", "").startswith(expected_id + "."):
+                    raise ValueError("Unexpected embedded app identity: " + entry)
         bad_file = archive.testzip()
         if bad_file is not None:
             raise ValueError(f"Corrupted IPA entry: {bad_file!r}")
         return build
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("ipa")
+    parser.add_argument("bundle")
+    parser.add_argument("--require-packaging-signature", action="store_true")
+    args = parser.parse_args()
     try:
-        print(verify_ipa(sys.argv[1], sys.argv[2]))
+        print(verify_ipa(args.ipa, args.bundle, args.require_packaging_signature))
     except (ValueError, OSError, zipfile.BadZipFile) as exc:
         raise SystemExit(str(exc))
 

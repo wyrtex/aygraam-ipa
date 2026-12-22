@@ -16,8 +16,8 @@ def replace_updater(source, method):
         raise ValueError("Unexpected updater implementation")
     return source[:start] + method.rstrip() + "\n\n" + source[end:]
 
-def patch_unsigned_build(source):
-    """Build a device IPA without a distribution signature. ESign signs it later."""
+def patch_cached_build(source):
+    """Keep upstream signing/packaging intact; add only reusable Bazel caches."""
     start = "def build(bazel, arguments):"
     end = "    bazel_command_line.invoke_build()"
     if source.count(start) != 1:
@@ -26,34 +26,12 @@ def patch_unsigned_build(source):
     tail = source[index:]
     if end not in tail:
         raise ValueError("Upstream Bazel invocation changed")
-    # Use the upstream provisioning-profile flag and rules_apple sign-later mode.
     replacement = (
-        "    bazel_command_line.set_disable_provisioning_profiles()\n"
-        "    bazel_command_line.common_build_args.append('--features=disable_legacy_signing')\n"
         "    bazel_command_line.common_build_args.append('--repository_cache=' + os.path.expanduser('~/aygraam-repository-cache'))\n"
         "    bazel_command_line.common_build_args.extend(['--experimental_disk_cache_gc_max_size=5G', '--experimental_disk_cache_gc_idle_delay=10s'])\n"
         + end
     )
     return source[:index] + tail.replace(end, replacement, 1)
-
-def patch_unsigned_profile_partial(source):
-    """Omit embedded.mobileprovision from the unsigned artifact only.
-
-    This local build patch does not sign the application or change iOS validation.
-    ESign must supply the real profile and signature when installing it.
-    """
-    start = "    if not profile_artifact:\n"
-    end = "    # Create intermediate file with proper name for the binary."
-    error = "Building for device, but no provisioning_profile attribute was set."
-    if source.count(start) != 1 or source.count(end) != 1:
-        raise ValueError("Upstream provisioning profile rule changed; review before building")
-    first, last = source.index(start), source.index(end)
-    if first >= last or error not in source[first:last] or "fail(" not in source[first:last]:
-        raise ValueError("Unexpected missing-profile handling")
-    return (source[:first] + start
-            + "        # AyGraam sign-later build: the installer embeds the real profile.\n"
-            + "        return struct(bundle_files = [])\n\n"
-            + source[last:])
 
 def patch_generated_display_name(source):
     # Telegram's Bazel ios_application consumes TelegramInfoPlist, not the legacy Info.plist.
@@ -98,6 +76,10 @@ def patch_standalone_launch(source):
         })
         let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)"""
     new = """        var maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
+        // iOS may return an App Group URL even when the current signer cannot write there.
+        if let url = maybeAppGroupUrl, !FileManager.default.isWritableFile(atPath: url.path) {
+            maybeAppGroupUrl = nil
+        }
         var standaloneAccessGroup: String?
         if maybeAppGroupUrl == nil {
             NSLog("AyGraam startup: App Group missing; using private app storage")
@@ -124,7 +106,8 @@ def patch_standalone_launch(source):
             }
         }"""
     source = replace_once(source, old, new)
-    source = replace_once(source, "        configuration.sharedContainerIdentifier = appGroupName\n", """        if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName) != nil {
+    source = replace_once(source, "        configuration.sharedContainerIdentifier = appGroupName\n", """        if let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName),
+           FileManager.default.isWritableFile(atPath: groupURL.path) {
             configuration.sharedContainerIdentifier = appGroupName
         }
 """)
@@ -140,6 +123,30 @@ def patch_standalone_launch(source):
 """)
     return source
 
+
+def patch_background_registration(source):
+    # Use the final installed Info.plist, not assumptions about a signing team's IDs.
+    source = replace_once(source, "private var testIsLaunched = false", """func aygraamCanRegisterBackgroundTask(_ identifier: String) -> Bool {
+    guard let entries = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String] else {
+        return false
+    }
+    return entries.contains { entry in
+        entry == identifier || (entry.hasSuffix("*") && identifier.hasPrefix(String(entry.dropLast())))
+    }
+}
+
+private var testIsLaunched = false""")
+    anchor = '        if #available(iOS 13.0, *) {\n            let cleanupTaskId = '
+    return replace_once(source, anchor, '        if #available(iOS 13.0, *), aygraamCanRegisterBackgroundTask("\\(baseAppBundleId).cleanup") {\n            let cleanupTaskId = ')
+
+def patch_background_uploads(source):
+    for counter in ("nextBackgroundProcessingTaskId", "nextBackgroundStoryProcessingTaskId"):
+        anchor = "        self." + counter + " += 1"
+        source = replace_once(source, anchor, """        guard aygraamCanRegisterBackgroundTask(uploadTaskId) else {
+            return
+        }
+""" + anchor)
+    return source
 
 def mark_before(source, anchor, stage):
     indent = anchor[:len(anchor) - len(anchor.lstrip())]
@@ -274,6 +281,9 @@ def patch_tree(root, unsigned=False):
     if unsigned:
         source = patch_standalone_launch(source)
         source = patch_startup_diagnostics(source, (ROOT / "patches/startup-diagnostics.swift").read_text())
+        source = patch_background_registration(source)
+        wakeup = root / "submodules/TelegramUI/Sources/SharedWakeupManager.swift"
+        wakeup.write_text(patch_background_uploads(wakeup.read_text()))
         scene = root / "submodules/TelegramUI/Sources/SceneDelegate.swift"
         scene.write_text(patch_startup_scene(scene.read_text()))
         shared = root / "submodules/TelegramUI/Sources/SharedAccountContext.swift"
@@ -296,19 +306,18 @@ def patch_tree(root, unsigned=False):
     bazel_build.write_text(build_source)
     if unsigned:
         make = root / "build-system/Make/Make.py"
-        make.write_text(patch_unsigned_build(make.read_text()))
-        profile_rule = root / "build-system/bazel-rules/rules_apple/apple/internal/partials/provisioning_profile.bzl"
-        profile_rule.write_text(patch_unsigned_profile_partial(profile_rule.read_text()))
+        make.write_text(patch_cached_build(make.read_text()))
 
 def config(root, output):
     template = root / "build-system/template_minimal_development_configuration.json"
     data = json.loads(template.read_text())
     api_id, api_hash = [os.environ.get(k, "") for k in ("TG_API_ID", "TG_API_HASH")]
-    # A local unsigned build does not have a signing team. ESign replaces the signature.
-    team = os.environ.get("AYGRAAM_TEAM_ID") or "0000000000"
+    # Use the team of Telegram's public, self-signed, build-only fixtures.
+    # The user's real team and signature are supplied by ESign after compilation.
+    team = json.loads((root / "build-system/appstore-configuration.json").read_text())["team_id"]
     bundle = os.environ.get("AYGRAAM_BUNDLE_ID") or "net.aygraam.ios"
     if not api_id.isdigit() or int(api_id) <= 0 or not re.fullmatch(r"[a-fA-F0-9]{32}", api_hash) or not re.fullmatch(r"[A-Z0-9]{10}", team):
-        raise ValueError("Configure TG_API_ID and TG_API_HASH in Actions secrets; check optional AYGRAAM_TEAM_ID")
+        raise ValueError("Configure TG_API_ID and TG_API_HASH in Actions secrets; check upstream fixture team")
     if not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", bundle):
         raise ValueError("Invalid bundle identifier")
     data.update(bundle_id=bundle, api_id=api_id, api_hash=api_hash, team_id=team,

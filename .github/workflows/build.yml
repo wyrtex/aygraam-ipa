@@ -109,11 +109,10 @@ jobs:
             fi
             rm -f "$RUNNER_TEMP/aygraam-cache.tar" "$archive"
           fi
-      - name: Apply patches and unsigned build configuration
+      - name: Apply startup patches and build configuration
         env:
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
-          AYGRAAM_TEAM_ID: ${{ vars.AYGRAAM_TEAM_ID }}
         run: python3 scripts/prepare.py upstream --unsigned --config "$RUNNER_TEMP/aygraam-config.json"
       - name: Precheck diagnostic source syntax
         run: |
@@ -122,14 +121,20 @@ jobs:
           xcrun swiftc -frontend -parse -target arm64-apple-ios16.0 -sdk "$sdk" \
             upstream/submodules/TelegramUI/Sources/AppDelegate.swift \
             upstream/submodules/TelegramUI/Sources/SceneDelegate.swift \
-            upstream/submodules/TelegramUI/Sources/SharedAccountContext.swift
+            upstream/submodules/TelegramUI/Sources/SharedAccountContext.swift \
+            upstream/submodules/TelegramUI/Sources/SharedWakeupManager.swift
           xcrun --sdk iphoneos clang -fsyntax-only -fobjc-arc -target arm64-apple-ios16.0 -isysroot "$sdk" upstream/Telegram/Telegram-iOS/main.m
-      - name: Compile unsigned arm64 device IPA
+      - name: Prepare upstream self-signed packaging fixtures
+        run: python3 scripts/packaging_profiles.py upstream "$RUNNER_TEMP/aygraam-config.json" "$RUNNER_TEMP/aygraam-build-fixtures"
+      - name: Import build-only certificates
+        working-directory: upstream
+        run: python3 build-system/Make/ImportCertificates.py --path "$RUNNER_TEMP/aygraam-build-fixtures/certs"
+      - name: Compile arm64 device IPA with upstream packaging
         working-directory: upstream
         run: |
           python3 build-system/Make/Make.py --cacheDir="$HOME/telegram-bazel-cache" build \
             --configurationPath="$RUNNER_TEMP/aygraam-config.json" \
-            --xcodeManagedCodesigning \
+            --codesigningInformationPath="$RUNNER_TEMP/aygraam-build-fixtures" \
             --buildNumber="$((100000 + GITHUB_RUN_NUMBER))" \
             --configuration=release_arm64 \
             --outputBuildArtifactsPath="$RUNNER_TEMP/aygraam-build"
@@ -139,6 +144,7 @@ jobs:
           mkdir -p raw
           cp "$RUNNER_TEMP/aygraam-build/Telegram.ipa" raw/AyGraam.ipa
           test -s raw/AyGraam.ipa
+          python3 scripts/verify_ipa.py raw/AyGraam.ipa "$AYGRAAM_BUNDLE_ID" --require-packaging-signature
       - uses: actions/upload-artifact@v6
         with:
           name: AyGraam-IPA
@@ -182,7 +188,10 @@ jobs:
           key: aygraam-disk-v1-${{ runner.arch }}-${{ hashFiles('upstream.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Remove temporary configuration
         if: always()
-        run: rm -f "$RUNNER_TEMP/aygraam-config.json" "$RUNNER_TEMP/aygraam-cache.tar"
+        run: |
+          rm -f "$RUNNER_TEMP/aygraam-config.json" "$RUNNER_TEMP/aygraam-cache.tar"
+          rm -rf "$RUNNER_TEMP/aygraam-build-fixtures"
+          security delete-keychain temp.keychain || true
   verify:
     needs: build
     outputs:
@@ -201,7 +210,7 @@ jobs:
         id: verify
         run: |
           set -eu
-          number=$(python3 scripts/verify_ipa.py dist/AyGraam.ipa "$AYGRAAM_BUNDLE_ID")
+          number=$(python3 scripts/verify_ipa.py dist/AyGraam.ipa "$AYGRAAM_BUNDLE_ID" --require-packaging-signature)
           checksum=$(sha256sum dist/AyGraam.ipa | cut -d ' ' -f1)
           echo "build_number=$number" >> "$GITHUB_OUTPUT"
           echo "sha256=$checksum" >> "$GITHUB_OUTPUT"

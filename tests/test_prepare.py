@@ -1,33 +1,28 @@
 import pathlib, sys, unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
-from prepare import replace_updater, patch_unsigned_build, patch_unsigned_profile_partial, patch_generated_display_name, patch_standalone_launch, patch_standalone_passcode, patch_diagnostic_plist, patch_startup_scene, mark_before, START, END
+from prepare import replace_updater, patch_cached_build, patch_background_registration, patch_background_uploads, patch_generated_display_name, patch_standalone_launch, patch_standalone_passcode, patch_diagnostic_plist, patch_startup_scene, mark_before, START, END
 
 class PatchTest(unittest.TestCase):
     def test_replacement(self):
         src = "prefix\n" + START + "\n self.currentCheckForUpdatesDisposable\n }\n" + END + "\n suffix"
         self.assertEqual(replace_updater(src, "new"), "prefix\nnew\n\n" + END + "\n suffix")
-    def test_unsigned_build(self):
+    def test_cached_build_preserves_native_signing(self):
         src = "def other():\n    bazel_command_line.invoke_build()\n\ndef build(bazel, arguments):\n    bazel_command_line.invoke_build()\n"
-        patched = patch_unsigned_build(src)
-        self.assertEqual(patched.count("set_disable_provisioning_profiles()"), 1)
-        self.assertIn("--features=disable_legacy_signing", patched)
+        patched = patch_cached_build(src)
+        self.assertIn("--repository_cache=", patched)
+        self.assertNotIn("set_disable_provisioning_profiles()", patched)
+        self.assertNotIn("disable_legacy_signing", patched)
         self.assertTrue(patched.startswith("def other():\n    bazel_command_line.invoke_build()"))
         with self.assertRaises(ValueError):
-            patch_unsigned_build("def build(bazel, arguments):\n    pass")
-    def test_unsigned_profile_partial(self):
-        src = """def _provisioning_profile_partial_impl():
-    if not profile_artifact:
-        fail("Building for device, but no provisioning_profile attribute was set.")
-
-    # Create intermediate file with proper name for the binary.
-    actions.symlink()
-"""
-        result = patch_unsigned_profile_partial(src)
-        self.assertIn("return struct(bundle_files = [])", result)
-        self.assertNotIn("fail(", result)
-        self.assertIn("actions.symlink()", result)
-        with self.assertRaises(ValueError):
-            patch_unsigned_profile_partial(src.replace("fail(", "other("))
+            patch_cached_build("def build(bazel, arguments):\n    pass")
+    def test_background_registration(self):
+        src = 'private var testIsLaunched = false\n        if #available(iOS 13.0, *) {\n            let cleanupTaskId = "cleanup"'
+        result = patch_background_registration(src)
+        self.assertIn("BGTaskSchedulerPermittedIdentifiers", result)
+        self.assertIn("aygraamCanRegisterBackgroundTask", result)
+        self.assertIn('entry.hasSuffix("*")', result)
+        uploads = "        self.nextBackgroundProcessingTaskId += 1\n        self.nextBackgroundStoryProcessingTaskId += 1"
+        self.assertEqual(patch_background_uploads(uploads).count("guard aygraamCanRegisterBackgroundTask(uploadTaskId)"), 2)
     def test_generated_name(self):
         src = """plist_fragment(
     name = "AppNameInfoPlist",
@@ -66,6 +61,8 @@ class PatchTest(unittest.TestCase):
 """
         result = patch_standalone_launch(src)
         self.assertIn("if maybeAppGroupUrl == nil", result)
+        self.assertIn("isWritableFile(atPath: url.path)", result)
+        self.assertIn("isWritableFile(atPath: groupURL.path)", result)
         self.assertIn("privateStorageAccessGroup: standaloneAccessGroup", result)
         self.assertIn("BuildConfig.keychainAccessGroup", result)
         self.assertIn("AG-02", result)

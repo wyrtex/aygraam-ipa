@@ -34,6 +34,21 @@ class VerifyIPATest(unittest.TestCase):
             path = pathlib.Path(d) / "test.ipa"
             self.create_ipa(path)
             self.assertEqual(verify_ipa(path, "net.aygraam.ios"), "100004")
+    def test_native_packaging_signature_metadata(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "test.ipa"
+            self.create_ipa(path)
+            with self.assertRaisesRegex(ValueError, "Missing upstream build-only signing metadata"):
+                verify_ipa(path, "net.aygraam.ios", True)
+            with zipfile.ZipFile(path, "a") as archive:
+                archive.writestr("Payload/Telegram.app/embedded.mobileprovision", b"test fixture")
+                archive.writestr("Payload/Telegram.app/_CodeSignature/CodeResources", b"test fixture")
+            self.assertEqual(verify_ipa(path, "net.aygraam.ios", True), "100004")
+            with zipfile.ZipFile(path, "a") as archive:
+                archive.writestr("Payload/Telegram.app/PlugIns/Share.appex/Info.plist",
+                                 plistlib.dumps({"CFBundleIdentifier": "ph.telegra.Telegraph.Share"}))
+            with self.assertRaisesRegex(ValueError, "Unexpected embedded app identity"):
+                verify_ipa(path, "net.aygraam.ios", True)
     def test_invalid_metadata(self):
         with tempfile.TemporaryDirectory() as d:
             path = pathlib.Path(d) / "test.ipa"
