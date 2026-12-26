@@ -1,164 +1,250 @@
-name: Build IPA for ESign (Recovery)
-
+name: Build IPA for ESign
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish verified IPA to Releases (after device/branding review)
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
-      - 'recovery/**'
+      - 'upstream.json'
+      - 'patches/**'
+      - 'recovery/branding/**'
+      - 'scripts/**'
       - '.github/workflows/build.yml'
-
+      - 'tests/**'
 permissions:
   contents: read
-
 concurrency:
   group: aygraam-build
   cancel-in-progress: false
-
-env:
-  APP_NAME: AyGraam
-  APP_BUNDLE_ID: net.aygraam.ios
-
 jobs:
-  build:
-    runs-on: macos-26
-    timeout-minutes: 360
-
+  preflight:
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout patches
-        uses: actions/checkout@v4
-
-      - name: Validate application configuration
+      - uses: actions/checkout@v5
+      - name: Run patch tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Verify application API configuration
         env:
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
         run: |
           python3 - <<'PY'
           import os, re
-          assert re.fullmatch(r'[0-9]+', os.environ.get('TG_API_ID', '')) and int(os.environ['TG_API_ID']) > 0, 'Set TG_API_ID'
-          assert re.fullmatch(r'[0-9a-fA-F]{32}', os.environ.get('TG_API_HASH', '')), 'Set TG_API_HASH'
+          api_id = os.environ.get("TG_API_ID", "")
+          api_hash = os.environ.get("TG_API_HASH", "")
+          if not api_id.isdigit() or int(api_id) <= 0 or not re.fullmatch(r"[a-fA-F0-9]{32}", api_hash):
+              raise SystemExit("Set TG_API_ID and TG_API_HASH in repository Actions secrets. These identify the app, not the user's login.")
           PY
-
-      - name: Fetch upstream Telegram-iOS
+  build:
+    needs: preflight
+    runs-on: ${{ vars.AYGRAAM_RUNNER || 'xcode-27' }}
+    timeout-minutes: 360
+    env:
+      AYGRAAM_BUNDLE_ID: ${{ vars.AYGRAAM_BUNDLE_ID || 'net.aygraam.ios' }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Fetch pinned source
         run: |
-          set -ex
-          sudo mkdir -p /Users/Shared
-          UPSTREAM_COMMIT="$(cat recovery/UPSTREAM_COMMIT | tr -d '[:space:]')"
-          git init /Users/Shared/telegram-ios
-          cd /Users/Shared/telegram-ios
-          git remote add origin https://github.com/TelegramMessenger/Telegram-iOS.git
-          git fetch --depth 1 origin "$UPSTREAM_COMMIT"
-          git checkout FETCH_HEAD
-          git submodule update --init --recursive --depth 1 --jobs 4
-
-      - name: Apply patches
+          set -eu
+          ref=$(python3 -c 'import json; print(json.load(open("upstream.json"))["ref"])')
+          git init upstream
+          git -C upstream remote add origin https://github.com/TelegramMessenger/Telegram-iOS.git
+          git -C upstream fetch --depth=1 origin "$ref"
+          git -C upstream checkout --detach FETCH_HEAD
+          git -C upstream submodule update --init --recursive --jobs 8
+      - name: Select required Xcode
         run: |
-          set -ex
-          cd /Users/Shared/telegram-ios
-          for p in "$GITHUB_WORKSPACE"/recovery/patches/*.patch; do
-            echo "Applying $p"
-            git apply --check --whitespace=nowarn "$p"
-            git apply --whitespace=nowarn "$p"
-          done
-
-      - name: Apply branding (name + icon)
-        run: |
-          set -ex
-          python3 "$GITHUB_WORKSPACE/recovery/branding/apply_branding.py" /Users/Shared/telegram-ios "$APP_NAME"
-
-      - name: Refresh fake provisioning profiles
-        run: |
-          set -ex
-          python3 "$GITHUB_WORKSPACE/recovery/branding/refresh_profiles.py" /Users/Shared/telegram-ios
-
-      - name: Select Xcode
-        run: |
-          set -x
-          cd /Users/Shared/telegram-ios
-          echo "Installed Xcodes:"; ls /Applications | grep -i xcode || true
-          XCODE_VERSION=$(python3 -c 'import json;print(json.load(open("versions.json"))["xcode"])')
-          MAJOR="${XCODE_VERSION%%.*}"
-          pick=""
-          if [ -d "/Applications/Xcode_$XCODE_VERSION.app" ]; then
-            pick="/Applications/Xcode_$XCODE_VERSION.app"
-          else
-            # Fall back to the newest Xcode of the required major version, else the newest Xcode overall.
-            pick=$(ls -d /Applications/Xcode_${MAJOR}*.app 2>/dev/null | sort -V | tail -1)
-            if [ -z "$pick" ]; then
-              pick=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)
+          set -eu
+          required=$(python3 -c 'import json; print(json.load(open("upstream/versions.json"))["xcode"])')
+          for xcode in /Applications/Xcode*.app; do
+            if [ "$(DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version | head -1)" = "Xcode $required" ]; then
+              sudo xcode-select -s "$xcode/Contents/Developer"
+              xcodebuild -version
+              exit 0
             fi
-            echo "Xcode $XCODE_VERSION not found; falling back to $pick"
+          done
+          echo "::error::Required Xcode $required is unavailable. Set AYGRAAM_RUNNER to an appropriate macOS runner."
+          exit 1
+      - name: Cache public Bazel downloads
+        uses: actions/cache@v5
+        with:
+          path: ~/aygraam-repository-cache
+          key: aygraam-downloads-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('upstream.json') }}
+          restore-keys: aygraam-downloads-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Configure private build cache
+        id: cache_config
+        env:
+          CACHE_KEY: ${{ secrets.AYGRAAM_CACHE_KEY }}
+        run: |
+          if [ -n "$CACHE_KEY" ] && command -v gpg >/dev/null; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "Encrypted compilation cache enabled."
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Compiled cache disabled; set AYGRAAM_CACHE_KEY to a strong random secret to enable encrypted caching."
           fi
-          if [ -n "$pick" ]; then
-            sudo xcode-select -s "$pick/Contents/Developer"
+      - name: Restore encrypted Bazel disk cache
+        if: steps.cache_config.outputs.enabled == 'true'
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/aygraam-ci-cache/disk.tar.gpg
+          key: aygraam-disk-v1-${{ runner.arch }}-${{ hashFiles('upstream.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: aygraam-disk-v1-${{ runner.arch }}-${{ hashFiles('upstream.json') }}-
+      - name: Decrypt disk cache
+        if: steps.cache_config.outputs.enabled == 'true'
+        env:
+          CACHE_KEY: ${{ secrets.AYGRAAM_CACHE_KEY }}
+        run: |
+          set -eu
+          archive="$HOME/aygraam-ci-cache/disk.tar.gpg"
+          if [ -f "$archive" ]; then
+            if printf '%s\n' "$CACHE_KEY" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --output "$RUNNER_TEMP/aygraam-cache.tar" --decrypt "$archive" && tar -xf "$RUNNER_TEMP/aygraam-cache.tar" -C "$HOME"; then
+              echo "Restored compiled cache"
+            else
+              rm -rf "$HOME/telegram-bazel-cache"
+              echo "::warning::Build cache could not be restored; starting clean."
+            fi
+            rm -f "$RUNNER_TEMP/aygraam-cache.tar" "$archive"
           fi
-          xcodebuild -version
-
-      - name: Write build configuration
+      - name: Apply the Telegram 13.5 feature port
+        run: |
+          set -eu
+          git -C upstream apply --check --whitespace=nowarn "$GITHUB_WORKSPACE/patches/aygraam-13.5.patch"
+          git -C upstream apply --whitespace=nowarn "$GITHUB_WORKSPACE/patches/aygraam-13.5.patch"
+      - name: Apply startup patches and build configuration
         env:
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: python3 scripts/prepare.py upstream --unsigned --config "$RUNNER_TEMP/aygraam-config.json"
+      - name: Restore client icons and settings resources
+        run: python3 recovery/branding/apply_branding.py upstream AyGraam
+      - name: Precheck patched Swift and Objective-C sources
         run: |
-          set -e
-          cd /Users/Shared/telegram-ios
-          python3 - <<'PY'
-          import json, os
-          c = json.load(open('build-system/appstore-configuration.json'))
-          c['api_id'] = os.environ['TG_API_ID']
-          c['api_hash'] = os.environ['TG_API_HASH']
-          # Sideloaded builds have no iCloud/Siri entitlements; CloudKit throws without them
-          c['enable_icloud'] = False
-          c['enable_siri'] = False
-          json.dump(c, open('build-system/ayo-configuration.json', 'w'), indent=2)
-          PY
-
-      - name: Build
+          set -eu
+          sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+          git -C upstream ls-files -m -o --exclude-standard -z -- '*.swift' | (
+            cd upstream
+            xargs -0 -n 24 xcrun swiftc -frontend -parse -target arm64-apple-ios16.0 -sdk "$sdk"
+          )
+          xcrun --sdk iphoneos clang -fsyntax-only -fobjc-arc -target arm64-apple-ios16.0 -isysroot "$sdk" upstream/Telegram/Telegram-iOS/main.m
+      - name: Prepare upstream self-signed packaging fixtures
+        run: python3 scripts/packaging_profiles.py upstream "$RUNNER_TEMP/aygraam-config.json" "$RUNNER_TEMP/aygraam-build-fixtures"
+      - name: Import build-only certificates
+        working-directory: upstream
+        run: python3 build-system/Make/ImportCertificates.py --path "$RUNNER_TEMP/aygraam-build-fixtures/certs"
+      - name: Compile arm64 device IPA with upstream packaging
+        working-directory: upstream
         run: |
-          set -ex
-          cd /Users/Shared/telegram-ios
-          export BUILD_NUMBER="$((100000 + GITHUB_RUN_NUMBER))"
-
-          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
-          set +e
-          python3 -u build-system/Make/Make.py \
-            --bazelUserRoot="/private/var/tmp/_bazel_containerhost" \
-            build \
-            --continueOnError \
-            --configurationPath="build-system/ayo-configuration.json" \
-            --codesigningInformationPath=build-system/fake-codesigning \
+          python3 build-system/Make/Make.py --cacheDir="$HOME/telegram-bazel-cache" build \
+            --configurationPath="$RUNNER_TEMP/aygraam-config.json" \
+            --codesigningInformationPath="$RUNNER_TEMP/aygraam-build-fixtures" \
+            --buildNumber="$((100000 + GITHUB_RUN_NUMBER))" \
             --configuration=release_arm64 \
-            --buildNumber="$BUILD_NUMBER" 2>&1 | tee "$RUNNER_TEMP/build.log"
-          STATUS=${PIPESTATUS[0]}
-          set -e
-          if [ "$STATUS" != "0" ]; then
-            # Surface the real errors as annotations (visible without downloading logs)
-            grep -E "error:|ERROR:" "$RUNNER_TEMP/build.log" | sort -u | head -15 | cut -c1-900 | while IFS= read -r line; do
-              echo "::error title=build error::$line"
-            done
-            exit 1
-          fi
-
-          mkdir -p "$GITHUB_WORKSPACE/out"
-          # Bazel reports the output as bazel-bin/Telegram/Telegram.ipa
-          IPA="bazel-bin/Telegram/Telegram.ipa"
-          if [ ! -f "$IPA" ]; then
-            IPA="$(find -L bazel-out/ -path '*/bin/Telegram/Telegram.ipa' -type f 2>/dev/null | head -1)"
-          fi
-          if [ -z "$IPA" ] || [ ! -f "$IPA" ]; then
-            echo "::error title=IPA not found::Telegram.ipa not found in bazel-bin or bazel-out"
-            exit 1
-          fi
-          # Own bundle id so it installs next to the official Telegram
-          python3 "$GITHUB_WORKSPACE/recovery/branding/rebundle_ipa.py" "$IPA" "$GITHUB_WORKSPACE/out/AyGraam.ipa" ph.telegra.Telegraph "$APP_BUNDLE_ID"
-          ls -la "$GITHUB_WORKSPACE/out"
-
-      - name: Verify the recovery IPA before upload
-        run: python3 recovery/verify_ipa.py out/AyGraam.ipa "$APP_NAME" "$APP_BUNDLE_ID" "$((100000 + GITHUB_RUN_NUMBER))"
-
-      - name: Upload IPA
-        uses: actions/upload-artifact@v4
+            --outputBuildArtifactsPath="$RUNNER_TEMP/aygraam-build"
+      - name: Stage compiled IPA
+        run: |
+          set -eu
+          mkdir -p raw
+          python3 recovery/branding/rebundle_ipa.py "$RUNNER_TEMP/aygraam-build/Telegram.ipa" raw/AyGraam.ipa ph.telegra.Telegraph "$AYGRAAM_BUNDLE_ID"
+          python3 scripts/check_client.py raw/AyGraam.ipa "$((100000 + GITHUB_RUN_NUMBER))"
+          test -s raw/AyGraam.ipa
+          python3 scripts/verify_ipa.py raw/AyGraam.ipa "$AYGRAAM_BUNDLE_ID" --require-packaging-signature
+      - uses: actions/upload-artifact@v6
         with:
           name: AyGraam-IPA
-          path: out/AyGraam.ipa
-          retention-days: 14
+          path: raw/AyGraam.ipa
+          if-no-files-found: error
           compression-level: 0
+          retention-days: 7
+      - name: Encrypt compiled cache
+        id: seal_cache
+        if: ${{ !cancelled() && steps.cache_config.outputs.enabled == 'true' }}
+        env:
+          CACHE_KEY: ${{ secrets.AYGRAAM_CACHE_KEY }}
+        continue-on-error: true
+        run: |
+          set -eu
+          set -o pipefail
+          directory="$HOME/telegram-bazel-cache"
+          [ -d "$directory" ] || exit 0
+          size=$(du -sk "$directory" | awk '{print $1}')
+          for attempt in 1 2 3; do
+            [ "$size" -le 6291456 ] && break
+            sleep 15
+            size=$(du -sk "$directory" | awk '{print $1}')
+          done
+          if [ "$size" -gt 6291456 ]; then
+            echo "::warning::Compiled cache exceeds 6 GiB, skipping cache upload."
+            exit 0
+          fi
+          mkdir -p "$HOME/aygraam-ci-cache"
+          tar -cf "$RUNNER_TEMP/aygraam-cache.tar" -C "$HOME" telegram-bazel-cache
+          printf '%s\n' "$CACHE_KEY" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --symmetric --cipher-algo AES256 --compress-algo none --output "$HOME/aygraam-ci-cache/disk.tar.gpg" "$RUNNER_TEMP/aygraam-cache.tar"
+          rm -f "$RUNNER_TEMP/aygraam-cache.tar"
+          echo "Encrypted build cache ready: $(du -h "$HOME/aygraam-ci-cache/disk.tar.gpg" | cut -f1)"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Save encrypted compiled cache
+        if: ${{ !cancelled() && steps.seal_cache.outputs.ready == 'true' }}
+        uses: actions/cache/save@v5
+        continue-on-error: true
+        with:
+          path: ~/aygraam-ci-cache/disk.tar.gpg
+          key: aygraam-disk-v1-${{ runner.arch }}-${{ hashFiles('upstream.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Remove temporary configuration
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/aygraam-config.json" "$RUNNER_TEMP/aygraam-cache.tar"
+          rm -rf "$RUNNER_TEMP/aygraam-build-fixtures"
+          security delete-keychain temp.keychain || true
+  verify:
+    needs: build
+    outputs:
+      build_number: ${{ steps.verify.outputs.build_number }}
+      sha256: ${{ steps.verify.outputs.sha256 }}
+    runs-on: ubuntu-latest
+    env:
+      AYGRAAM_BUNDLE_ID: ${{ vars.AYGRAAM_BUNDLE_ID || 'net.aygraam.ios' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: AyGraam-IPA
+          path: dist
+      - name: Verify IPA metadata and integrity
+        id: verify
+        run: |
+          set -eu
+          number=$(python3 scripts/verify_ipa.py dist/AyGraam.ipa "$AYGRAAM_BUNDLE_ID" --require-packaging-signature)
+          checksum=$(sha256sum dist/AyGraam.ipa | cut -d ' ' -f1)
+          echo "build_number=$number" >> "$GITHUB_OUTPUT"
+          echo "sha256=$checksum" >> "$GITHUB_OUTPUT"
+          echo "Verified build $number: $checksum"
+  release:
+    needs: verify
+    if: (github.event_name == 'workflow_dispatch' && inputs.publish) || (github.event_name == 'push' && vars.AYGRAAM_AUTO_PUBLISH == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: AyGraam-IPA
+          path: dist
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERIFIED_NUMBER: ${{ needs.verify.outputs.build_number }}
+          VERIFIED_SHA: ${{ needs.verify.outputs.sha256 }}
+        run: |
+          set -eu
+          cd dist
+          echo "$VERIFIED_SHA  AyGraam.ipa" | sha256sum -c -
+          number="$VERIFIED_NUMBER"
+          [[ "$number" =~ ^[0-9]+$ ]]
+          gh release create "build-$number" AyGraam.ipa --target "$GITHUB_SHA" --title "AyGraam build $number" --notes "Сборка AyGraam $number. IPA требует подписи на устройстве. Исходный код: $GITHUB_SHA. SHA-256: $VERIFIED_SHA." --latest
+

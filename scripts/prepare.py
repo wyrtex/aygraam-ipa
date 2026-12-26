@@ -309,20 +309,23 @@ def patch_tree(root, unsigned=False):
         make.write_text(patch_cached_build(make.read_text()))
 
 def config(root, output):
-    template = root / "build-system/template_minimal_development_configuration.json"
+    template = root / "build-system/appstore-configuration.json"
     data = json.loads(template.read_text())
     api_id, api_hash = [os.environ.get(k, "") for k in ("TG_API_ID", "TG_API_HASH")]
     # Use the team of Telegram's public, self-signed, build-only fixtures.
     # The user's real team and signature are supplied by ESign after compilation.
-    team = json.loads((root / "build-system/appstore-configuration.json").read_text())["team_id"]
+    team = data["team_id"]
     bundle = os.environ.get("AYGRAAM_BUNDLE_ID") or "net.aygraam.ios"
     if not api_id.isdigit() or int(api_id) <= 0 or not re.fullmatch(r"[a-fA-F0-9]{32}", api_hash) or not re.fullmatch(r"[A-Z0-9]{10}", team):
         raise ValueError("Configure TG_API_ID and TG_API_HASH in Actions secrets; check upstream fixture team")
     if not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", bundle):
         raise ValueError("Invalid bundle identifier")
-    data.update(bundle_id=bundle, api_id=api_id, api_hash=api_hash, team_id=team,
+    if bundle == data["bundle_id"] or bundle.startswith("ph.telegra.Telegraph."):
+        raise ValueError("AyGraam needs its own final bundle identifier")
+    # Compile with upstream's public fixture namespace, then rebind the IPA before ESign.
+    data.update(api_id=api_id, api_hash=api_hash, team_id=team,
                 app_specific_url_scheme="aygraam", is_internal_build="false",
-                is_appstore_build="false", enable_siri=False, enable_icloud=False)
+                is_appstore_build="true", enable_siri=False, enable_icloud=False)
     output.write_text(json.dumps(data, indent=2))
     output.chmod(0o600)
 

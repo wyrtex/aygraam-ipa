@@ -1,0 +1,3426 @@
+diff --git a/Telegram/BUILD b/Telegram/BUILD
+index 5092781..bc35bbf 100644
+--- a/Telegram/BUILD
++++ b/Telegram/BUILD
+@@ -1362,6 +1362,7 @@ swift_library(
+         "//submodules/BuildConfig:BuildConfig",
+         "//submodules/WidgetItems:WidgetItems_iOS14",
+         "//submodules/WidgetItemsUtils:WidgetItemsUtils",
++        "//submodules/AyoCallActivity:AyoCallActivity",
+         "//submodules/AppLockState:AppLockState",
+         "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
+         "//submodules/TelegramCore:TelegramCore",
+@@ -1454,6 +1455,9 @@ ios_extension(
+     deps = [
+         ":WidgetExtensionLib",
+     ],
++    app_intents = [
++        "//submodules/AyoCallActivity:AyoCallActivity",
++    ],
+     frameworks = [
+         ":SwiftSignalKitFramework",
+         ":PostboxFramework",
+@@ -1798,6 +1802,8 @@ plist_fragment(
+         <string>{telegram_bundle_id}.cleanup</string>
+         <string>{telegram_bundle_id}.upload.*</string>
+     </array>
++    <key>NSSupportsLiveActivities</key>
++    <true/>
+     <key>CFBundleAllowMixedLocalizations</key>
+     <true/>
+     <key>CFBundleDevelopmentRegion</key>
+@@ -2042,6 +2048,9 @@ ios_application(
+         "//conditions:default": ":Telegram_xcode_profile" if telegram_use_xcode_managed_codesigning else "@build_configuration//provisioning:Telegram.mobileprovision",
+     }),
+     entitlements = ":TelegramEntitlements.entitlements",
++    app_intents = [
++        "//submodules/AyoCallActivity:AyoCallActivity",
++    ],
+     infoplists = [
+         ":TelegramInfoPlist",
+         ":BuildNumberInfoPlist",
+diff --git a/Telegram/Telegram-iOS/Base.lproj/LaunchScreen.xib b/Telegram/Telegram-iOS/Base.lproj/LaunchScreen.xib
+index f6a094e..265430b 100644
+--- a/Telegram/Telegram-iOS/Base.lproj/LaunchScreen.xib
++++ b/Telegram/Telegram-iOS/Base.lproj/LaunchScreen.xib
+@@ -13,7 +13,19 @@
+         <view contentMode="scaleToFill" id="O8c-13-3vw">
+             <rect key="frame" x="0.0" y="0.0" width="1366" height="1024"/>
+             <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+-            <color key="backgroundColor" systemColor="systemBackgroundColor"/>
++            <subviews>
++                <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="AyGraam" textAlignment="center" translatesAutoresizingMaskIntoConstraints="NO" id="ag0-lb-001">
++                    <rect key="frame" x="613" y="492" width="140" height="40"/>
++                    <fontDescription key="fontDescription" type="boldSystem" pointSize="33"/>
++                    <color key="textColor" white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
++                    <nil key="highlightedColor"/>
++                </label>
++            </subviews>
++            <color key="backgroundColor" red="0.25" green="0.16" blue="0.55" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
++            <constraints>
++                <constraint firstItem="ag0-lb-001" firstAttribute="centerX" secondItem="O8c-13-3vw" secondAttribute="centerX" id="ag0-cx-001"/>
++                <constraint firstItem="ag0-lb-001" firstAttribute="centerY" secondItem="O8c-13-3vw" secondAttribute="centerY" id="ag0-cy-001"/>
++            </constraints>
+             <point key="canvasLocation" x="139" y="117"/>
+         </view>
+     </objects>
+diff --git a/Telegram/WidgetKitWidget/AyoCallLiveActivity.swift b/Telegram/WidgetKitWidget/AyoCallLiveActivity.swift
+new file mode 100644
+index 0000000..76c53eb
+--- /dev/null
++++ b/Telegram/WidgetKitWidget/AyoCallLiveActivity.swift
+@@ -0,0 +1,187 @@
++#if arch(arm64) || arch(x86_64)
++#if canImport(ActivityKit)
++
++import SwiftUI
++import WidgetKit
++import ActivityKit
++#if canImport(AppIntents)
++import AppIntents
++#endif
++import AyoCallActivity
++
++@available(iOS 16.1, *)
++struct AyGraamTransferWidget: Widget {
++    var body: some WidgetConfiguration {
++        ActivityConfiguration(for: AyGraamTransferAttributes.self) { context in
++            VStack(alignment: .leading, spacing: 8) {
++                HStack {
++                    Image(systemName: context.attributes.uploading ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
++                    Text(context.attributes.uploading ? "Отправка" : "Скачивание")
++                    Spacer()
++                    Text(String(context.state.percent) + "%").monospacedDigit()
++                }
++                ProgressView(value: Double(context.state.percent), total: 100.0).tint(ayoAccent)
++            }.padding()
++        } dynamicIsland: { context in
++            DynamicIsland {
++                DynamicIslandExpandedRegion(.leading) {
++                    Text(context.attributes.uploading ? "Отправка" : "Скачивание")
++                }
++                DynamicIslandExpandedRegion(.trailing) {
++                    Text(String(context.state.percent) + "%").monospacedDigit()
++                }
++                DynamicIslandExpandedRegion(.bottom) {
++                    ProgressView(value: Double(context.state.percent), total: 100.0).tint(ayoAccent)
++                }
++            } compactLeading: {
++                Image(systemName: context.attributes.uploading ? "arrow.up" : "arrow.down").foregroundColor(ayoAccent)
++            } compactTrailing: {
++                Text(String(context.state.percent) + "%").monospacedDigit()
++            } minimal: {
++                ProgressView(value: Double(context.state.percent), total: 100.0).progressViewStyle(.circular)
++            }
++        }
++    }
++}
++
++private let ayoAccent = Color(red: 0.62, green: 0.42, blue: 1.0)
++
++@available(iOS 16.1, *)
++private struct AyoCallTimerText: View {
++    let state: AyoCallAttributes.ContentState
++
++    var body: some View {
++        if let connectedSince = state.connectedSince {
++            Text(timerInterval: connectedSince ... Date.distantFuture, countsDown: false)
++                .monospacedDigit()
++        } else {
++            Text(state.statusText)
++        }
++    }
++}
++
++@available(iOS 16.1, *)
++private struct AyoCallAvatar: View {
++    let initials: String
++    let size: CGFloat
++
++    var body: some View {
++        ZStack {
++            Circle().fill(ayoAccent)
++            Text(initials)
++                .font(.system(size: size * 0.4, weight: .semibold))
++                .foregroundColor(.white)
++        }
++        .frame(width: size, height: size)
++    }
++}
++
++@available(iOS 16.1, *)
++private struct AyoCallButtons: View {
++    let state: AyoCallAttributes.ContentState
++
++    var body: some View {
++        if #available(iOS 17.0, *) {
++            HStack(spacing: 14) {
++                Button(intent: AyoCallToggleMuteIntent()) {
++                    AyoCallButtonLabel(systemName: state.isMuted ? "mic.slash.fill" : "mic.fill", isActive: state.isMuted, isDestructive: false)
++                }
++                .buttonStyle(.plain)
++                Button(intent: AyoCallToggleSpeakerIntent()) {
++                    AyoCallButtonLabel(systemName: state.isSpeaker ? "speaker.wave.3.fill" : "speaker.fill", isActive: state.isSpeaker, isDestructive: false)
++                }
++                .buttonStyle(.plain)
++                Button(intent: AyoCallToggleVideoIntent()) {
++                    AyoCallButtonLabel(systemName: state.isVideo ? "video.fill" : "video.slash.fill", isActive: state.isVideo, isDestructive: false)
++                }
++                .buttonStyle(.plain)
++                Button(intent: AyoCallHangUpIntent()) {
++                    AyoCallButtonLabel(systemName: "phone.down.fill", isActive: false, isDestructive: true)
++                }
++                .buttonStyle(.plain)
++            }
++        } else {
++            Text("Нажмите, чтобы открыть звонок")
++                .font(.footnote)
++                .foregroundColor(.secondary)
++        }
++    }
++}
++
++@available(iOS 16.1, *)
++private struct AyoCallButtonLabel: View {
++    let systemName: String
++    let isActive: Bool
++    let isDestructive: Bool
++
++    var body: some View {
++        ZStack {
++            Circle().fill(isDestructive ? Color.red : (isActive ? Color.white : Color.white.opacity(0.18)))
++            Image(systemName: systemName)
++                .font(.system(size: 18, weight: .semibold))
++                .foregroundColor(isActive && !isDestructive ? .black : .white)
++        }
++        .frame(width: 48, height: 48)
++    }
++}
++
++@available(iOS 16.1, *)
++struct AyoCallLiveActivityWidget: Widget {
++    var body: some WidgetConfiguration {
++        ActivityConfiguration(for: AyoCallAttributes.self) { context in
++            VStack(spacing: 12) {
++                HStack(spacing: 12) {
++                    AyoCallAvatar(initials: context.attributes.initials, size: 44)
++                    VStack(alignment: .leading, spacing: 2) {
++                        Text(context.attributes.peerName)
++                            .font(.headline)
++                            .lineLimit(1)
++                        AyoCallTimerText(state: context.state)
++                            .font(.subheadline)
++                            .foregroundColor(.secondary)
++                    }
++                    Spacer()
++                }
++                AyoCallButtons(state: context.state)
++            }
++            .padding(16)
++            .activityBackgroundTint(Color.black.opacity(0.8))
++            .activitySystemActionForegroundColor(.white)
++        } dynamicIsland: { context in
++            DynamicIsland {
++                DynamicIslandExpandedRegion(.leading) {
++                    AyoCallAvatar(initials: context.attributes.initials, size: 40)
++                }
++                DynamicIslandExpandedRegion(.trailing) {
++                    AyoCallTimerText(state: context.state)
++                        .font(.headline)
++                        .foregroundColor(.green)
++                        .frame(maxWidth: 80)
++                }
++                DynamicIslandExpandedRegion(.center) {
++                    Text(context.attributes.peerName)
++                        .font(.headline)
++                        .lineLimit(1)
++                }
++                DynamicIslandExpandedRegion(.bottom) {
++                    AyoCallButtons(state: context.state)
++                        .padding(.top, 4)
++                }
++            } compactLeading: {
++                Image(systemName: context.state.isMuted ? "mic.slash.fill" : "phone.fill")
++                    .foregroundColor(.green)
++            } compactTrailing: {
++                AyoCallTimerText(state: context.state)
++                    .font(.caption)
++                    .foregroundColor(.green)
++                    .frame(maxWidth: 48)
++            } minimal: {
++                Image(systemName: "phone.fill")
++                    .foregroundColor(.green)
++            }
++        }
++    }
++}
++
++#endif
++#endif
+diff --git a/Telegram/WidgetKitWidget/TodayViewController.swift b/Telegram/WidgetKitWidget/TodayViewController.swift
+index 467276b..7110175 100644
+--- a/Telegram/WidgetKitWidget/TodayViewController.swift
++++ b/Telegram/WidgetKitWidget/TodayViewController.swift
+@@ -935,7 +935,9 @@ struct Static_AvatarsWidget: Widget {
+ @main
+ struct AllWidgetsEntryPoint {
+     static func main() {
+-        if #available(iOS 14.0, *) {
++        if #available(iOS 16.1, *) {
++            AllWidgetsWithCallActivity.main()
++        } else if #available(iOS 14.0, *) {
+             AllWidgets.main()
+         } else {
+             preconditionFailure()
+@@ -951,6 +953,17 @@ struct AllWidgets: WidgetBundle {
+    }
+ }
+ 
++// Ayo: adds the call Live Activity (Dynamic Island) on iOS 16.1+
++@available(iOSApplicationExtension 16.1, iOS 16.1, *)
++struct AllWidgetsWithCallActivity: WidgetBundle {
++   var body: some Widget {
++        Static_Widget()
++        Static_AvatarsWidget()
++        AyoCallLiveActivityWidget()
++        AyGraamTransferWidget()
++   }
++}
++
+ #else
+ 
+ @main
+diff --git a/submodules/AccountContext/Sources/AyoHooks.swift b/submodules/AccountContext/Sources/AyoHooks.swift
+new file mode 100644
+index 0000000..b63a751
+--- /dev/null
++++ b/submodules/AccountContext/Sources/AyoHooks.swift
+@@ -0,0 +1,8 @@
++import Foundation
++import Display
++
++/// Ayo: lets low-level modules (e.g. ChatListUI) open screens that live in
++/// modules they cannot depend on directly. Filled in by TelegramUI at startup.
++public enum AyoHooks {
++    public static var makeSettingsController: ((AccountContext) -> ViewController)?
++}
+diff --git a/submodules/AccountUtils/Sources/AccountUtils.swift b/submodules/AccountUtils/Sources/AccountUtils.swift
+index 44d09f5..2a3cbab 100644
+--- a/submodules/AccountUtils/Sources/AccountUtils.swift
++++ b/submodules/AccountUtils/Sources/AccountUtils.swift
+@@ -4,8 +4,8 @@ import TelegramCore
+ import TelegramUIPreferences
+ import AccountContext
+ 
+-public let maximumNumberOfAccounts = 3
+-public let maximumPremiumNumberOfAccounts = 4
++public let maximumNumberOfAccounts = 1000
++public let maximumPremiumNumberOfAccounts = 1000
+ 
+ public func activeAccountsAndPeers(context: AccountContext, includePrimary: Bool = false) -> Signal<((AccountContext, EnginePeer)?, [(AccountContext, EnginePeer, Int32)]), NoError> {
+     let sharedContext = context.sharedContext
+diff --git a/submodules/AyoCallActivity/BUILD b/submodules/AyoCallActivity/BUILD
+new file mode 100644
+index 0000000..0e4e010
+--- /dev/null
++++ b/submodules/AyoCallActivity/BUILD
+@@ -0,0 +1,33 @@
++load("@rules_cc//cc:objc_library.bzl", "objc_library")
++load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
++
++objc_library(
++    name = "AyoAppIntentsShim",
++    module_name = "AyoAppIntentsShim",
++    srcs = [
++        "Shim/AyoAppIntentsShim.m",
++    ],
++    weak_sdk_frameworks = [
++        "AppIntents",
++    ],
++    visibility = [
++        "//visibility:public",
++    ],
++)
++
++swift_library(
++    name = "AyoCallActivity",
++    module_name = "AyoCallActivity",
++    srcs = glob([
++        "Sources/**/*.swift",
++    ]),
++    copts = [
++        "-warnings-as-errors",
++    ],
++    deps = [
++        ":AyoAppIntentsShim",
++    ],
++    visibility = [
++        "//visibility:public",
++    ],
++)
+diff --git a/submodules/AyoCallActivity/Shim/AyoAppIntentsShim.m b/submodules/AyoCallActivity/Shim/AyoAppIntentsShim.m
+new file mode 100644
+index 0000000..977391b
+--- /dev/null
++++ b/submodules/AyoCallActivity/Shim/AyoAppIntentsShim.m
+@@ -0,0 +1,11 @@
++#import <Foundation/Foundation.h>
++
++// Ayo: empty objc_library so the AppIntents SDK framework can be declared as a
++// (weak) dependency. rules_apple's app_intents_aspect requires the swift_library
++// passed as `app_intents` to depend on the AppIntents SDK framework; swift_library
++// has no sdk_frameworks attribute, so this shim carries it.
++@interface AyoAppIntentsShim : NSObject
++@end
++
++@implementation AyoAppIntentsShim
++@end
+diff --git a/submodules/AyoCallActivity/Sources/AyoCallActivity.swift b/submodules/AyoCallActivity/Sources/AyoCallActivity.swift
+new file mode 100644
+index 0000000..a1cbef4
+--- /dev/null
++++ b/submodules/AyoCallActivity/Sources/AyoCallActivity.swift
+@@ -0,0 +1,125 @@
++import Foundation
++#if canImport(ActivityKit)
++import ActivityKit
++#endif
++#if canImport(AppIntents)
++import AppIntents
++#endif
++
++/// Ayo: Live Activity (Dynamic Island / lock screen) for 1-on-1 calls.
++/// Shared between the main app (starts/updates the activity, performs actions)
++/// and the widget extension (renders it).
++
++public enum AyoCallAction: String {
++    case toggleMute
++    case toggleSpeaker
++    case toggleVideo
++    case hangUp
++}
++
++/// Set by the main app; intents call it when a button in the Dynamic Island is pressed.
++public enum AyoCallActionHandler {
++    public static var handler: ((AyoCallAction) -> Void)?
++}
++
++#if canImport(ActivityKit)
++@available(iOS 16.1, *)
++public struct AyGraamTransferAttributes: ActivityAttributes {
++    public struct ContentState: Codable, Hashable, Sendable {
++        public let percent: Int
++        public init(percent: Int) { self.percent = percent }
++    }
++    public let uploading: Bool
++    public init(uploading: Bool) { self.uploading = uploading }
++}
++
++@available(iOS 16.1, *)
++public struct AyoCallAttributes: ActivityAttributes {
++    public struct ContentState: Codable, Hashable, Sendable {
++        /// nil while the call is not connected yet
++        public var connectedSince: Date?
++        public var statusText: String
++        public var isMuted: Bool
++        public var isSpeaker: Bool
++        public var isVideo: Bool
++
++        public init(connectedSince: Date?, statusText: String, isMuted: Bool, isSpeaker: Bool, isVideo: Bool) {
++            self.connectedSince = connectedSince
++            self.statusText = statusText
++            self.isMuted = isMuted
++            self.isSpeaker = isSpeaker
++            self.isVideo = isVideo
++        }
++    }
++
++    public var peerName: String
++    public var initials: String
++
++    public init(peerName: String, initials: String) {
++        self.peerName = peerName
++        self.initials = initials
++    }
++}
++#endif
++
++#if canImport(AppIntents)
++@available(iOS 17.0, *)
++public struct AyoCallToggleMuteIntent: LiveActivityIntent {
++    public static var title: LocalizedStringResource = "Микрофон"
++
++    public init() {
++    }
++
++    public func perform() async throws -> some IntentResult {
++        await MainActor.run {
++            AyoCallActionHandler.handler?(.toggleMute)
++        }
++        return .result()
++    }
++}
++
++@available(iOS 17.0, *)
++public struct AyoCallToggleSpeakerIntent: LiveActivityIntent {
++    public static var title: LocalizedStringResource = "Динамик"
++
++    public init() {
++    }
++
++    public func perform() async throws -> some IntentResult {
++        await MainActor.run {
++            AyoCallActionHandler.handler?(.toggleSpeaker)
++        }
++        return .result()
++    }
++}
++
++@available(iOS 17.0, *)
++public struct AyoCallToggleVideoIntent: LiveActivityIntent {
++    public static var title: LocalizedStringResource = "Камера"
++
++    public init() {
++    }
++
++    public func perform() async throws -> some IntentResult {
++        await MainActor.run {
++            AyoCallActionHandler.handler?(.toggleVideo)
++        }
++        return .result()
++    }
++}
++
++@available(iOS 17.0, *)
++public struct AyoCallHangUpIntent: LiveActivityIntent {
++    public static var title: LocalizedStringResource = "Завершить"
++
++    public init() {
++    }
++
++    public func perform() async throws -> some IntentResult {
++        await MainActor.run {
++            AyoCallActionHandler.handler?(.hangUp)
++        }
++        return .result()
++    }
++}
++#endif
+diff --git a/submodules/ChatListUI/Sources/ChatListController.swift b/submodules/ChatListUI/Sources/ChatListController.swift
+index 044aa75..4ac5340 100644
+--- a/submodules/ChatListUI/Sources/ChatListController.swift
++++ b/submodules/ChatListUI/Sources/ChatListController.swift
+@@ -6923,6 +6923,12 @@ public enum ChatListDownloadsState: Equatable {
+ /// The downloads accessory's state: the fetch manager's entries with their progress while the root has ten chats or more,
+ /// else whether recent downloads exist and are unseen. Delivered on the main queue.
+ public func chatListDownloadsState(context: AccountContext) -> Signal<ChatListDownloadsState, NoError> {
++    return aygraamDownloadsState(context: context, includeSmallLists: false)
++}
++
++public func aygraamDownloadsState(context: AccountContext, includeSmallLists: Bool) -> Signal<ChatListDownloadsState, NoError> {
++    let downloadEngine = context.engine
++    let downloadManager = context.fetchManager
+     let entriesWithFetchStatuses = Signal<[(entry: FetchManagerEntrySummary, progress: Double)], NoError> { subscriber in
+         let queue = Queue()
+         final class StateHolder {
+@@ -7025,9 +7031,9 @@ public func chatListDownloadsState(context: AccountContext) -> Signal<ChatListDo
+         let holder = QueueLocalObject<StateHolder>(queue: queue, generate: {
+             return StateHolder(queue: queue)
+         })
+-        let entriesDisposable = ((context.fetchManager as! FetchManagerImpl).entriesSummary).start(next: { entries in
++        let entriesDisposable = ((downloadManager as! FetchManagerImpl).entriesSummary).start(next: { entries in
+             holder.with { holder in
+-                holder.update(engine: context.engine, entries: entries)
++                holder.update(engine: downloadEngine, entries: entries)
+             }
+         })
+         let holderStateDisposable = MetaDisposable()
+@@ -7051,7 +7057,7 @@ public func chatListDownloadsState(context: AccountContext) -> Signal<ChatListDo
+     
+     return (combineLatest(queue: .mainQueue(), entriesWithFetchStatuses, recentDownloadItems(postbox: context.account.postbox), displayRecentDownloads)
+     |> map { entries, recentDownloadItems, displayRecentDownloads -> ChatListDownloadsState in
+-        if !entries.isEmpty && displayRecentDownloads {
++        if !entries.isEmpty && (displayRecentDownloads || includeSmallLists) {
+             var totalBytes = 0.0
+             var totalProgressInBytes = 0.0
+             for (entry, progress) in entries {
+@@ -7193,6 +7199,17 @@ private final class ChatListLocationContext {
+             result.append(storyButton)
+         }
+         #endif
++        if let rightButton = self.rightButton, rightButton.id == AnyHashable("compose"), AyuSettings.showChatListSettingsButton {
++            result.append(NavigationBarComponent.Button(id: "ayoSettings",
++                content: .icon(imageName: "Chat List/AyoSettingsIcon"),
++                tint: .accent,
++                action: { [weak self] _ in
++                    guard let self, let parentController = self.parentController,
++                          let controller = AyoHooks.makeSettingsController?(self.context) else { return }
++                    parentController.push(controller)
++                }
++            ))
++        }
+         if let proxyButton = self.proxyButton {
+             result.append(proxyButton)
+         }
+diff --git a/submodules/Display/Source/Font.swift b/submodules/Display/Source/Font.swift
+index e53d8ae..9a35263 100644
+--- a/submodules/Display/Source/Font.swift
++++ b/submodules/Display/Source/Font.swift
+@@ -1,6 +1,51 @@
+ import Foundation
+ import UIKit
+ 
++
++// Ayo: user-selected app font (Ayo settings → Оформление). Read fresh each call so the app
++// font changes apply immediately when the presentation data is rebuilt (no restart needed).
++private var ayoAppFontName: String { return UserDefaults.standard.string(forKey: "ayo.appFont") ?? "" }
++
++func ayoCustomFont(size: CGFloat, weight: UIFont.Weight, italic: Bool = false, monospacedNumbers: Bool = false) -> UIFont? {
++    if ayoAppFontName.isEmpty {
++        return nil
++    }
++    var descriptor: UIFontDescriptor
++    switch ayoAppFontName {
++    case "rounded", "serif", "mono":
++        let base = UIFont.systemFont(ofSize: size, weight: weight).fontDescriptor
++        let design: UIFontDescriptor.SystemDesign
++        if ayoAppFontName == "rounded" {
++            design = .rounded
++        } else if ayoAppFontName == "serif" {
++            design = .serif
++        } else {
++            design = .monospaced
++        }
++        guard let designed = base.withDesign(design) else {
++            return nil
++        }
++        descriptor = designed
++    default:
++        descriptor = UIFontDescriptor(fontAttributes: [
++            .family: ayoAppFontName,
++            .traits: [UIFontDescriptor.TraitKey.weight: weight]
++        ])
++    }
++    if italic, let italicDescriptor = descriptor.withSymbolicTraits(descriptor.symbolicTraits.union(.traitItalic)) {
++        descriptor = italicDescriptor
++    }
++    // Note: monospaced-digit feature settings are intentionally not applied here. The
++    // UIFontDescriptor.FeatureKey.featureIdentifier/typeIdentifier keys were deprecated in iOS 15
++    // and the Display module builds with -warnings-as-errors; a custom app font keeps its own digits.
++    _ = monospacedNumbers
++    let font = UIFont(descriptor: descriptor, size: size)
++    if font.familyName.isEmpty {
++        return nil
++    }
++    return font
++}
++
+ public struct Font {
+     public enum Design {
+         case regular
+@@ -165,6 +210,10 @@ public struct Font {
+         if let cachedFont = self.cache.get(key) {
+             return cachedFont
+         }
++        if design == .regular, let customFont = ayoCustomFont(size: size, weight: weight.weight, italic: traits.contains(.italic), monospacedNumbers: traits.contains(.monospacedNumbers)) {
++            self.cache.set(customFont, key: key)
++            return customFont
++        }
+         if #available(iOS 13.0, *), design != .camera {
+             let descriptor: UIFontDescriptor
+             if #available(iOS 14.0, *) {
+@@ -289,18 +338,30 @@ public struct Font {
+     }
+     
+     public static func regular(_ size: CGFloat) -> UIFont {
++        if let customFont = ayoCustomFont(size: size, weight: .regular) {
++            return customFont
++        }
+         return UIFont.systemFont(ofSize: size)
+     }
+     
+     public static func medium(_ size: CGFloat) -> UIFont {
++        if let customFont = ayoCustomFont(size: size, weight: .medium) {
++            return customFont
++        }
+         return UIFont.systemFont(ofSize: size, weight: UIFont.Weight.medium)
+     }
+     
+     public static func semibold(_ size: CGFloat) -> UIFont {
++        if let customFont = ayoCustomFont(size: size, weight: .semibold) {
++            return customFont
++        }
+         return UIFont.systemFont(ofSize: size, weight: UIFont.Weight.semibold)
+     }
+     
+     public static func bold(_ size: CGFloat) -> UIFont {
++        if let customFont = ayoCustomFont(size: size, weight: .bold) {
++            return customFont
++        }
+         if #available(iOS 8.2, *) {
+             return UIFont.boldSystemFont(ofSize: size)
+         } else {
+@@ -313,6 +374,9 @@ public struct Font {
+     }
+     
+     public static func light(_ size: CGFloat) -> UIFont {
++        if let customFont = ayoCustomFont(size: size, weight: .light) {
++            return customFont
++        }
+         return UIFont.systemFont(ofSize: size, weight: UIFont.Weight.light)
+     }
+     
+diff --git a/submodules/ScreenCaptureDetection/Sources/ScreenCaptureDetection.swift b/submodules/ScreenCaptureDetection/Sources/ScreenCaptureDetection.swift
+index 914fb6d..eef4b41 100644
+--- a/submodules/ScreenCaptureDetection/Sources/ScreenCaptureDetection.swift
++++ b/submodules/ScreenCaptureDetection/Sources/ScreenCaptureDetection.swift
+@@ -87,7 +87,18 @@ private final class ScreenshotNotificationObserver {
+     }
+ }
+ 
++// Ayo: same key as AyuSettings.dontNotifyScreenshots (TelegramCore), default on.
++private func ayoSuppressScreenCaptureEvents() -> Bool {
++    if UserDefaults.standard.object(forKey: "ayo.dontNotifyScreenshots") == nil {
++        return true
++    }
++    return UserDefaults.standard.bool(forKey: "ayo.dontNotifyScreenshots")
++}
++
+ public func screenCaptureEvents() -> Signal<ScreenCaptureEvent, NoError> {
++    if ayoSuppressScreenCaptureEvents() {
++        return .never()
++    }
+     return Signal { subscriber in
+         let observer = ScreenshotNotificationObserver({
+             subscriber.putNext(.still)
+diff --git a/submodules/SettingsUI/Sources/AyoAppearanceController.swift b/submodules/SettingsUI/Sources/AyoAppearanceController.swift
+new file mode 100644
+index 0000000..0201a6e
+--- /dev/null
++++ b/submodules/SettingsUI/Sources/AyoAppearanceController.swift
+@@ -0,0 +1,344 @@
++import Foundation
++import UIKit
++import Display
++import SwiftSignalKit
++import TelegramCore
++import TelegramPresentationData
++import TelegramUIPreferences
++import ItemListUI
++import PresentationDataUtils
++import AccountContext
++
++private final class AyoAppearanceArguments {
++    let context: AccountContext
++    let select: (String) -> Void
++    init(context: AccountContext, select: @escaping (String) -> Void) {
++        self.context = context
++        self.select = select
++    }
++}
++
++private enum AyoAppearanceEntry: ItemListNodeEntry {
++    case preview(id: Int32, section: Int32)
++    case header(id: Int32, section: Int32, text: String)
++    case option(id: Int32, section: Int32, key: String, title: String, checked: Bool)
++    case fontOption(id: Int32, section: Int32, key: String, fontName: String, title: String, checked: Bool)
++    case color(id: Int32, section: Int32, key: String, title: String, color: UInt32?)
++    case action(id: Int32, section: Int32, key: String, title: String, destructive: Bool)
++    case footer(id: Int32, section: Int32, text: String)
++
++    var section: ItemListSectionId {
++        switch self {
++        case let .preview(_, section), let .header(_, section, _), let .option(_, section, _, _, _), let .fontOption(_, section, _, _, _, _), let .color(_, section, _, _, _), let .action(_, section, _, _, _), let .footer(_, section, _):
++            return section
++        }
++    }
++
++    var stableId: Int32 {
++        switch self {
++        case let .preview(id, _), let .header(id, _, _), let .option(id, _, _, _, _), let .fontOption(id, _, _, _, _, _), let .color(id, _, _, _, _), let .action(id, _, _, _, _), let .footer(id, _, _):
++            return id
++        }
++    }
++
++    static func ==(lhs: AyoAppearanceEntry, rhs: AyoAppearanceEntry) -> Bool {
++        switch (lhs, rhs) {
++        case let (.preview(lId, lSection), .preview(rId, rSection)):
++            return lId == rId && lSection == rSection
++        case let (.header(lId, lSection, lText), .header(rId, rSection, rText)):
++            return lId == rId && lSection == rSection && lText == rText
++        case let (.option(lId, lSection, lKey, lTitle, lChecked), .option(rId, rSection, rKey, rTitle, rChecked)):
++            return lId == rId && lSection == rSection && lKey == rKey && lTitle == rTitle && lChecked == rChecked
++        case let (.fontOption(lId, lSection, lKey, lFont, lTitle, lChecked), .fontOption(rId, rSection, rKey, rFont, rTitle, rChecked)):
++            return lId == rId && lSection == rSection && lKey == rKey && lFont == rFont && lTitle == rTitle && lChecked == rChecked
++        case let (.color(lId, lSection, lKey, lTitle, lColor), .color(rId, rSection, rKey, rTitle, rColor)):
++            return lId == rId && lSection == rSection && lKey == rKey && lTitle == rTitle && lColor == rColor
++        case let (.action(lId, lSection, lKey, lTitle, lDestructive), .action(rId, rSection, rKey, rTitle, rDestructive)):
++            return lId == rId && lSection == rSection && lKey == rKey && lTitle == rTitle && lDestructive == rDestructive
++        case let (.footer(lId, lSection, lText), .footer(rId, rSection, rText)):
++            return lId == rId && lSection == rSection && lText == rText
++        default:
++            return false
++        }
++    }
++
++    static func <(lhs: AyoAppearanceEntry, rhs: AyoAppearanceEntry) -> Bool {
++        return lhs.stableId < rhs.stableId
++    }
++
++    func item(presentationData: ItemListPresentationData, arguments: Any) -> ListViewItem {
++        let arguments = arguments as! AyoAppearanceArguments
++        switch self {
++        case let .preview(_, section):
++            let pd = arguments.context.sharedContext.currentPresentationData.with { $0 }
++            let messageItems: [ChatPreviewMessageItem] = [
++                ChatPreviewMessageItem(outgoing: false, reply: nil, text: "Так выглядят входящие сообщения", nameColor: .preset(.blue), backgroundEmojiId: nil),
++                ChatPreviewMessageItem(outgoing: true, reply: nil, text: "А так — мои. Настрой цвета и форму ниже.", nameColor: .preset(.blue), backgroundEmojiId: nil)
++            ]
++            return ThemeSettingsChatPreviewItem(context: arguments.context, systemStyle: .glass, theme: pd.theme, componentTheme: pd.theme, strings: pd.strings, sectionId: section, fontSize: pd.chatFontSize, chatBubbleCorners: pd.chatBubbleCorners, wallpaper: pd.chatWallpaper, dateTimeFormat: pd.dateTimeFormat, nameDisplayOrder: pd.nameDisplayOrder, messageItems: messageItems)
++        case let .header(_, section, text):
++            return ItemListSectionHeaderItem(presentationData: presentationData, text: text, sectionId: section)
++        case let .option(_, section, key, title, checked):
++            return ItemListCheckboxItem(presentationData: presentationData, systemStyle: .glass, title: title, style: .left, checked: checked, zeroSeparatorInsets: false, sectionId: section, action: {
++                arguments.select(key)
++            })
++        case let .fontOption(_, section, key, fontName, title, checked):
++            return AyoFontCheckItem(presentationData: presentationData, fontName: fontName, title: title, checked: checked, zeroSeparatorInsets: false, sectionId: section, action: {
++                arguments.select(key)
++            })
++        case let .color(_, section, key, title, color):
++            let icon = generateFilledCircleImage(diameter: 22.0, color: color.flatMap { UIColor(rgb: $0) } ?? UIColor.clear, strokeColor: UIColor(white: 0.5, alpha: 0.5), strokeWidth: 1.0)
++            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, icon: icon, title: title, label: color.flatMap { ayoHexString($0) } ?? "Авто", labelStyle: .text, sectionId: section, style: .blocks, disclosureStyle: .arrow, action: {
++                arguments.select(key)
++            })
++        case let .action(_, section, key, title, destructive):
++            return ItemListActionItem(presentationData: presentationData, systemStyle: .glass, title: title, kind: destructive ? .destructive : .generic, alignment: .natural, sectionId: section, style: .blocks, action: {
++                arguments.select(key)
++            })
++        case let .footer(_, section, text):
++            return ItemListTextItem(presentationData: presentationData, text: .plain(text), sectionId: section)
++        }
++    }
++}
++
++private func ayoHexString(_ color: UInt32) -> String {
++    return String(format: "#%06X", color & 0xffffff)
++}
++
++private let ayoFontOptions: [(String, String)] = [
++    ("", "Системный"),
++    ("rounded", "Скруглённый (SF Rounded)"),
++    ("serif", "С засечками (New York)"),
++    ("mono", "Моноширинный (SF Mono)"),
++    ("Avenir Next", "Avenir Next"),
++    ("Helvetica Neue", "Helvetica Neue"),
++    ("Futura", "Futura"),
++    ("Gill Sans", "Gill Sans"),
++    ("Georgia", "Georgia"),
++    ("Baskerville", "Baskerville"),
++    ("Didot", "Didot"),
++    ("Courier New", "Courier New"),
++    ("Noteworthy", "Noteworthy"),
++    ("Chalkboard SE", "Chalkboard SE"),
++    ("Marker Felt", "Marker Felt"),
++]
++
++private let ayoShapeOptions: [(Int, String)] = [
++    (0, "Обычная, с хвостиком"),
++    (1, "Без хвостика"),
++    (2, "Одинаковые углы"),
++    (3, "Прямоугольная"),
++]
++
++private let ayoColorCountTitles: [String] = [
++    "Как в теме",
++    "1 цвет",
++    "2 цвета (градиент)",
++    "3 цвета (градиент)",
++    "4 цвета (градиент)",
++]
++
++private func ayoAppearanceEntries() -> [AyoAppearanceEntry] {
++    var entries: [AyoAppearanceEntry] = []
++
++    entries.append(.header(id: 0, section: 0, text: "ПРЕДПРОСМОТР"))
++    entries.append(.preview(id: 1, section: 0))
++
++    entries.append(.header(id: 10, section: 1, text: "ШРИФТ ПРИЛОЖЕНИЯ"))
++    let currentFont = AyuSettings.appFont
++    for (index, option) in ayoFontOptions.enumerated() {
++        entries.append(.fontOption(id: Int32(11 + index), section: 1, key: "font:\(option.0)", fontName: option.0, title: option.1, checked: currentFont == option.0))
++    }
++
++    entries.append(.header(id: 100, section: 2, text: "ФОРМА СООБЩЕНИЙ"))
++    let currentShape = AyuSettings.bubbleShape
++    for (index, option) in ayoShapeOptions.enumerated() {
++        entries.append(.option(id: Int32(101 + index), section: 2, key: "shape:\(option.0)", title: option.1, checked: currentShape == option.0))
++    }
++    entries.append(.footer(id: 120, section: 2, text: "Радиус углов настраивается в «Оформление» → «Углы блоков с сообщениями»."))
++
++    func appendBubbleSection(baseId: Int32, section: Int32, title: String, prefix: String, colors: [UInt32], textColor: UInt32) {
++        entries.append(.header(id: baseId, section: section, text: title))
++        for count in 0 ... 4 {
++            entries.append(.option(id: baseId + 1 + Int32(count), section: section, key: "\(prefix)Count:\(count)", title: ayoColorCountTitles[count], checked: colors.count == count))
++        }
++        for index in 0 ..< colors.count {
++            entries.append(.color(id: baseId + 10 + Int32(index), section: section, key: "\(prefix)Color:\(index)", title: "Цвет \(index + 1)", color: colors[index]))
++        }
++        entries.append(.color(id: baseId + 20, section: section, key: "\(prefix)Text", title: "Цвет текста", color: textColor == 0 ? nil : textColor))
++        if textColor != 0 {
++            entries.append(.action(id: baseId + 21, section: section, key: "\(prefix)TextReset", title: "Цвет текста: автоматически", destructive: false))
++        }
++    }
++    appendBubbleSection(baseId: 200, section: 3, title: "МОИ СООБЩЕНИЯ", prefix: "out", colors: AyuSettings.outgoingBubbleColors, textColor: AyuSettings.outgoingTextColor)
++    appendBubbleSection(baseId: 300, section: 4, title: "СООБЩЕНИЯ СОБЕСЕДНИКОВ", prefix: "in", colors: AyuSettings.incomingBubbleColors, textColor: AyuSettings.incomingTextColor)
++
++    entries.append(.action(id: 400, section: 5, key: "reset", title: "Сбросить оформление Ayo", destructive: true))
++    entries.append(.footer(id: 401, section: 5, text: "Изменения применяются сразу. Автоматический цвет текста подбирается под яркость пузыря."))
++
++    return entries
++}
++
++@available(iOS 14.0, *)
++private final class AyoColorPickerDelegate: NSObject, UIColorPickerViewControllerDelegate {
++    let completion: (UIColor) -> Void
++
++    init(completion: @escaping (UIColor) -> Void) {
++        self.completion = completion
++    }
++
++    func colorPickerViewControllerDidFinish(_ viewController: UIColorPickerViewController) {
++        self.completion(viewController.selectedColor)
++    }
++}
++
++private var ayoColorPickerDelegateKey: UInt8 = 0
++
++private func ayoRGB(_ color: UIColor) -> UInt32 {
++    var r: CGFloat = 0.0
++    var g: CGFloat = 0.0
++    var b: CGFloat = 0.0
++    var a: CGFloat = 0.0
++    color.getRed(&r, green: &g, blue: &b, alpha: &a)
++    let ri = UInt32(max(0.0, min(1.0, r)) * 255.0)
++    let gi = UInt32(max(0.0, min(1.0, g)) * 255.0)
++    let bi = UInt32(max(0.0, min(1.0, b)) * 255.0)
++    let value = (ri << 16) | (gi << 8) | bi
++    // 0 means "automatic" for text colors, keep pure black representable
++    return value == 0 ? 0x010101 : value
++}
++
++private let ayoDefaultBubbleColors: [UInt32] = [0x8A5CF6, 0x5B8CFF, 0x37C2E0, 0x3CD08A]
++
++public func ayoAppearanceController(context: AccountContext) -> ViewController {
++    let refresh = ValuePromise<Int>(0, ignoreRepeated: false)
++    var counter = 0
++    weak var currentController: ViewController?
++
++    func applyLive() {
++        let _ = updatePresentationThemeSettingsInteractively(accountManager: context.sharedContext.accountManager, { $0 }).startStandalone()
++    }
++
++    func reload() {
++        counter += 1
++        refresh.set(counter)
++        applyLive()
++    }
++
++    func pickColor(initial: UInt32?, completion: @escaping (UInt32) -> Void) {
++        guard #available(iOS 14.0, *) else {
++            return
++        }
++        guard let controller = currentController, var top = controller.view.window?.rootViewController else {
++            return
++        }
++        while let presented = top.presentedViewController {
++            top = presented
++        }
++        let picker = UIColorPickerViewController()
++        picker.supportsAlpha = false
++        if let initial {
++            picker.selectedColor = UIColor(rgb: initial)
++        }
++        let delegate = AyoColorPickerDelegate(completion: { color in
++            completion(ayoRGB(color))
++        })
++        picker.delegate = delegate
++        objc_setAssociatedObject(picker, &ayoColorPickerDelegateKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
++        top.present(picker, animated: true)
++    }
++
++    func setColors(_ prefix: String, _ colors: [UInt32]) {
++        if prefix == "out" {
++            AyuSettings.outgoingBubbleColors = colors
++        } else {
++            AyuSettings.incomingBubbleColors = colors
++        }
++    }
++
++    func colors(_ prefix: String) -> [UInt32] {
++        return prefix == "out" ? AyuSettings.outgoingBubbleColors : AyuSettings.incomingBubbleColors
++    }
++
++    let arguments = AyoAppearanceArguments(context: context, select: { key in
++        let parts = key.split(separator: ":", maxSplits: 1).map(String.init)
++        let name = parts[0]
++        let value = parts.count > 1 ? parts[1] : ""
++        switch name {
++        case "font":
++            AyuSettings.appFont = value
++        case "shape":
++            AyuSettings.bubbleShape = Int(value) ?? 0
++        case "outCount", "inCount":
++            let prefix = name == "outCount" ? "out" : "in"
++            let count = Int(value) ?? 0
++            var current = colors(prefix)
++            while current.count < count {
++                current.append(ayoDefaultBubbleColors[current.count])
++            }
++            if current.count > count {
++                current = Array(current.prefix(count))
++            }
++            setColors(prefix, current)
++        case "outColor", "inColor":
++            let prefix = name == "outColor" ? "out" : "in"
++            let index = Int(value) ?? 0
++            let current = colors(prefix)
++            guard index < current.count else {
++                return
++            }
++            pickColor(initial: current[index], completion: { color in
++                var updated = colors(prefix)
++                if index < updated.count {
++                    updated[index] = color
++                    setColors(prefix, updated)
++                    reload()
++                }
++            })
++            return
++        case "outText", "inText":
++            let isOutgoing = name == "outText"
++            let currentValue = isOutgoing ? AyuSettings.outgoingTextColor : AyuSettings.incomingTextColor
++            pickColor(initial: currentValue == 0 ? nil : currentValue, completion: { color in
++                if isOutgoing {
++                    AyuSettings.outgoingTextColor = color
++                } else {
++                    AyuSettings.incomingTextColor = color
++                }
++                reload()
++            })
++            return
++        case "outTextReset":
++            AyuSettings.outgoingTextColor = 0
++        case "inTextReset":
++            AyuSettings.incomingTextColor = 0
++        case "reset":
++            AyuSettings.appFont = ""
++            AyuSettings.bubbleShape = 0
++            AyuSettings.outgoingBubbleColors = []
++            AyuSettings.incomingBubbleColors = []
++            AyuSettings.outgoingTextColor = 0
++            AyuSettings.incomingTextColor = 0
++        default:
++            break
++        }
++        reload()
++    })
++
++    let signal = combineLatest(queue: .mainQueue(),
++        context.sharedContext.presentationData,
++        refresh.get()
++    )
++    |> map { presentationData, _ -> (ItemListControllerState, (ItemListNodeState, Any)) in
++        var presentationData = presentationData
++        presentationData = presentationData.withUpdated(theme: presentationData.theme.withModalBlocksBackground())
++
++        let controllerState = ItemListControllerState(presentationData: ItemListPresentationData(presentationData), title: .text("Оформление AyGraam"), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back))
++        let listState = ItemListNodeState(presentationData: ItemListPresentationData(presentationData), entries: ayoAppearanceEntries(), style: .blocks, animateChanges: false)
++        return (controllerState, (listState, arguments))
++    }
++
++    let controller = ItemListController(context: context, state: signal)
++    currentController = controller
++    return controller
++}
+diff --git a/submodules/SettingsUI/Sources/AyoFontCheckItem.swift b/submodules/SettingsUI/Sources/AyoFontCheckItem.swift
+new file mode 100644
+index 0000000..1e9a138
+--- /dev/null
++++ b/submodules/SettingsUI/Sources/AyoFontCheckItem.swift
+@@ -0,0 +1,298 @@
++import Foundation
++import UIKit
++import Display
++import AsyncDisplayKit
++import SwiftSignalKit
++import TelegramPresentationData
++import ItemListUI
++
++/// Ayo: resolves a font option key (as used in the appearance screen) to a concrete UIFont.
++func ayoResolveFont(_ name: String, size: CGFloat) -> UIFont {
++    switch name {
++    case "":
++        return Font.regular(size)
++    case "rounded":
++        if #available(iOS 13.0, *), let descriptor = UIFont.systemFont(ofSize: size).fontDescriptor.withDesign(.rounded) {
++            return UIFont(descriptor: descriptor, size: size)
++        }
++        return Font.regular(size)
++    case "serif":
++        if #available(iOS 13.0, *), let descriptor = UIFont.systemFont(ofSize: size).fontDescriptor.withDesign(.serif) {
++            return UIFont(descriptor: descriptor, size: size)
++        }
++        return Font.regular(size)
++    case "mono":
++        return UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
++    default:
++        return UIFont(name: name, size: size) ?? Font.regular(size)
++    }
++}
++
++/// Ayo: a checkbox-style list row whose title is rendered in the font it represents.
++final class AyoFontCheckItem: ListViewItem, ItemListItem {
++    let presentationData: ItemListPresentationData
++    let fontName: String
++    let title: String
++    let checked: Bool
++    let zeroSeparatorInsets: Bool
++    let sectionId: ItemListSectionId
++    let action: () -> Void
++
++    init(presentationData: ItemListPresentationData, fontName: String, title: String, checked: Bool, zeroSeparatorInsets: Bool, sectionId: ItemListSectionId, action: @escaping () -> Void) {
++        self.presentationData = presentationData
++        self.fontName = fontName
++        self.title = title
++        self.checked = checked
++        self.zeroSeparatorInsets = zeroSeparatorInsets
++        self.sectionId = sectionId
++        self.action = action
++    }
++
++    func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, neighbors: ListViewItemNeighbors, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
++        async {
++            let node = AyoFontCheckItemNode()
++            let (layout, apply) = node.asyncLayout()(self, params, itemListNeighbors(item: self, topFacet: neighbors.previous?.base(ItemListNeighborFacet.self), bottomFacet: neighbors.next?.base(ItemListNeighborFacet.self)))
++
++            node.contentSize = layout.contentSize
++            node.insets = layout.insets
++
++            Queue.mainQueue().async {
++                completion(node, {
++                    return (nil, { _ in apply() })
++                })
++            }
++        }
++    }
++
++    func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, neighbors: ListViewItemNeighbors, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
++        Queue.mainQueue().async {
++            if let nodeValue = node() as? AyoFontCheckItemNode {
++                let makeLayout = nodeValue.asyncLayout()
++                async {
++                    let (layout, apply) = makeLayout(self, params, itemListNeighbors(item: self, topFacet: neighbors.previous?.base(ItemListNeighborFacet.self), bottomFacet: neighbors.next?.base(ItemListNeighborFacet.self)))
++                    Queue.mainQueue().async {
++                        completion(layout, { _ in
++                            apply()
++                        })
++                    }
++                }
++            }
++        }
++    }
++
++    var selectable: Bool = true
++
++    func selected(listView: ListView) {
++        listView.clearHighlightAnimated(true)
++        self.action()
++    }
++}
++
++final class AyoFontCheckItemNode: ItemListRevealOptionsItemNode {
++    private let backgroundNode: ASDisplayNode
++    private let topStripeNode: ASDisplayNode
++    private let bottomStripeNode: ASDisplayNode
++    private let highlightedBackgroundNode: ASDisplayNode
++    private let maskNode: ASImageNode
++
++    private let activateArea: AccessibilityAreaNode
++
++    private let contentContainerNode: ASDisplayNode
++    private let iconNode: ASImageNode
++    private let titleNode: TextNode
++
++    private var item: AyoFontCheckItem?
++    private var isHighlighted = false
++
++    override var controlsContainer: ASDisplayNode {
++        return self.contentContainerNode
++    }
++
++    init() {
++        self.backgroundNode = ASDisplayNode()
++        self.backgroundNode.isLayerBacked = true
++
++        self.topStripeNode = ASDisplayNode()
++        self.topStripeNode.isLayerBacked = true
++
++        self.bottomStripeNode = ASDisplayNode()
++        self.bottomStripeNode.isLayerBacked = true
++
++        self.maskNode = ASImageNode()
++        self.maskNode.isUserInteractionEnabled = false
++
++        self.contentContainerNode = ASDisplayNode()
++
++        self.iconNode = ASImageNode()
++        self.iconNode.isLayerBacked = true
++        self.iconNode.displayWithoutProcessing = true
++        self.iconNode.displaysAsynchronously = false
++
++        self.titleNode = TextNode()
++        self.titleNode.isUserInteractionEnabled = false
++        self.titleNode.contentMode = .left
++        self.titleNode.contentsScale = UIScreen.main.scale
++
++        self.highlightedBackgroundNode = ASDisplayNode()
++        self.highlightedBackgroundNode.isLayerBacked = true
++
++        self.activateArea = AccessibilityAreaNode()
++
++        super.init(layerBacked: false, rotated: false, seeThrough: false)
++
++        self.addSubnode(self.contentContainerNode)
++        self.contentContainerNode.addSubnode(self.iconNode)
++        self.contentContainerNode.addSubnode(self.titleNode)
++        self.addSubnode(self.activateArea)
++
++        self.activateArea.activate = { [weak self] in
++            self?.item?.action()
++            return true
++        }
++    }
++
++    func asyncLayout() -> (_ item: AyoFontCheckItem, _ params: ListViewItemLayoutParams, _ neighbors: ItemListNeighbors) -> (ListViewItemNodeLayout, () -> Void) {
++        let makeTitleLayout = TextNode.asyncLayout(self.titleNode)
++        let currentItem = self.item
++
++        return { [weak self] item, params, neighbors in
++            let leftInset: CGFloat = params.leftInset + 62.0
++            let trailingInset: CGFloat = max(28.0, 28.0 + params.rightInset - params.leftInset)
++
++            let baseFontSize = item.presentationData.fontSize.itemListBaseFontSize
++            let titleFont = ayoResolveFont(item.fontName, size: baseFontSize)
++            let titleColor = item.presentationData.theme.list.itemPrimaryTextColor
++
++            let (titleLayout, titleApply) = makeTitleLayout(TextNodeLayoutArguments(attributedString: NSAttributedString(string: item.title, font: titleFont, textColor: titleColor), backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: CGSize(width: params.width - leftInset - trailingInset, height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
++
++            let separatorHeight = UIScreenPixel
++            let separatorRightInset: CGFloat = 16.0
++            let verticalInset: CGFloat = 15.0
++
++            let insets = itemListNeighborsGroupedInsets(neighbors, params)
++            let contentSize = CGSize(width: params.width, height: max(44.0, titleLayout.size.height + verticalInset * 2.0))
++            let layout = ListViewItemNodeLayout(contentSize: contentSize, insets: insets)
++
++            var updateCheckImage: UIImage?
++            var updatedTheme: PresentationTheme?
++
++            if currentItem?.presentationData.theme !== item.presentationData.theme {
++                updatedTheme = item.presentationData.theme
++                updateCheckImage = PresentationResourcesItemList.checkIconImage(item.presentationData.theme)
++            }
++
++            return (layout, { [weak self] in
++                if let strongSelf = self {
++                    strongSelf.item = item
++
++                    strongSelf.contentContainerNode.frame = CGRect(origin: CGPoint(x: strongSelf.contentContainerNode.frame.minX, y: 0.0), size: CGSize(width: params.width, height: layout.contentSize.height))
++
++                    strongSelf.activateArea.accessibilityLabel = item.title
++                    strongSelf.activateArea.accessibilityValue = item.checked ? "Selected" : ""
++                    strongSelf.activateArea.frame = CGRect(origin: CGPoint(x: params.leftInset, y: 0.0), size: CGSize(width: params.width - params.leftInset - params.rightInset, height: layout.contentSize.height))
++
++                    if let updateCheckImage = updateCheckImage {
++                        strongSelf.iconNode.image = updateCheckImage
++                    }
++
++                    if let _ = updatedTheme {
++                        strongSelf.topStripeNode.backgroundColor = item.presentationData.theme.list.itemBlocksSeparatorColor
++                        strongSelf.bottomStripeNode.backgroundColor = item.presentationData.theme.list.itemBlocksSeparatorColor
++                        strongSelf.backgroundNode.backgroundColor = item.presentationData.theme.list.itemBlocksBackgroundColor
++                        strongSelf.highlightedBackgroundNode.backgroundColor = item.presentationData.theme.list.itemHighlightedBackgroundColor
++                    }
++
++                    let _ = titleApply()
++
++                    if let image = strongSelf.iconNode.image {
++                        strongSelf.iconNode.frame = CGRect(origin: CGPoint(x: params.leftInset + floor((leftInset - params.leftInset - image.size.width) / 2.0), y: floor((contentSize.height - image.size.height) / 2.0)), size: image.size)
++                    }
++                    strongSelf.iconNode.isHidden = !item.checked
++
++                    if strongSelf.backgroundNode.supernode == nil {
++                        strongSelf.insertSubnode(strongSelf.backgroundNode, at: 0)
++                    }
++                    if strongSelf.topStripeNode.supernode == nil {
++                        strongSelf.insertSubnode(strongSelf.topStripeNode, at: 1)
++                    }
++                    if strongSelf.bottomStripeNode.supernode == nil {
++                        strongSelf.insertSubnode(strongSelf.bottomStripeNode, at: 2)
++                    }
++                    if strongSelf.maskNode.supernode == nil {
++                        strongSelf.insertSubnode(strongSelf.maskNode, aboveSubnode: strongSelf.contentContainerNode)
++                    }
++                    let hasCorners = itemListHasRoundedBlockLayout(params)
++                    var hasTopCorners = false
++                    var hasBottomCorners = false
++                    let topStripeIsHidden: Bool
++                    switch neighbors.top {
++                        case .sameSection(false):
++                            topStripeIsHidden = true
++                        default:
++                            hasTopCorners = true
++                            topStripeIsHidden = hasCorners
++                    }
++                    let bottomStripeInset: CGFloat
++                    let bottomStripeIsHidden: Bool
++                    if item.zeroSeparatorInsets {
++                        bottomStripeInset = 0.0
++                        bottomStripeIsHidden = false
++                    } else {
++                        switch neighbors.bottom {
++                            case .sameSection(false):
++                                bottomStripeInset = leftInset
++                                bottomStripeIsHidden = false
++                            default:
++                                bottomStripeInset = 0.0
++                                hasBottomCorners = true
++                                bottomStripeIsHidden = hasCorners
++                        }
++                    }
++                    strongSelf.updateRevealOptionsSeparatorNodes(top: strongSelf.topStripeNode, bottom: strongSelf.bottomStripeNode, topIsHidden: topStripeIsHidden, bottomIsHidden: bottomStripeIsHidden, topHiddenByPreviousRevealOptions: neighbors.topHasActiveRevealOptions, bottomHiddenByNextRevealOptions: neighbors.bottomHasActiveRevealOptions)
++
++                    strongSelf.maskNode.image = hasCorners ? PresentationResourcesItemList.cornersImage(item.presentationData.theme, top: hasTopCorners, bottom: hasBottomCorners, glass: true) : nil
++
++                    strongSelf.backgroundNode.frame = CGRect(origin: CGPoint(x: 0.0, y: -min(insets.top, separatorHeight)), size: CGSize(width: params.width, height: contentSize.height + min(insets.top, separatorHeight) + min(insets.bottom, separatorHeight)))
++                    strongSelf.maskNode.frame = strongSelf.backgroundNode.frame.inset(by: UIEdgeInsets(top: 0.0, left: params.leftInset, bottom: 0.0, right: params.rightInset))
++                    strongSelf.topStripeNode.frame = CGRect(origin: CGPoint(x: 0.0, y: -min(insets.top, separatorHeight)), size: CGSize(width: params.width, height: separatorHeight))
++                    strongSelf.bottomStripeNode.frame = CGRect(origin: CGPoint(x: bottomStripeInset, y: contentSize.height - separatorHeight), size: CGSize(width: params.width - params.rightInset - bottomStripeInset - separatorRightInset, height: separatorHeight))
++
++                    strongSelf.titleNode.frame = CGRect(origin: CGPoint(x: leftInset, y: floor((contentSize.height - titleLayout.size.height) / 2.0)), size: titleLayout.size)
++
++                    strongSelf.updateRevealOptionsHighlightedBackgroundFrame(strongSelf.highlightedBackgroundNode, frame: CGRect(origin: CGPoint(x: 0.0, y: -UIScreenPixel), size: CGSize(width: params.width, height: strongSelf.backgroundNode.frame.height + UIScreenPixel + UIScreenPixel)), aboveNodes: [strongSelf.bottomStripeNode, strongSelf.topStripeNode, strongSelf.backgroundNode])
++
++                    strongSelf.updateLayout(size: layout.contentSize, leftInset: params.leftInset, rightInset: params.rightInset)
++
++                    strongSelf.setRevealOptions((left: [], right: []))
++                }
++            })
++        }
++    }
++
++    override func setHighlighted(_ highlighted: Bool, at point: CGPoint, animated: Bool) {
++        super.setHighlighted(highlighted, at: point, animated: animated)
++
++        self.isHighlighted = highlighted
++        self.updateRevealOptionsHighlightedBackgroundNode(self.highlightedBackgroundNode, isHighlighted: self.isHighlighted, transition: (animated && !highlighted) ? .animated(duration: 0.4, curve: .easeInOut) : .immediate, aboveNodes: [self.bottomStripeNode, self.topStripeNode, self.backgroundNode])
++    }
++
++    override func animateInsertion(_ currentTimestamp: Double, duration: Double, options: ListViewItemAnimationOptions) {
++        self.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.4)
++    }
++
++    override func animateRemoved(_ currentTimestamp: Double, duration: Double) {
++        self.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.15, removeOnCompletion: false)
++    }
++
++    override func updateRevealOffset(offset: CGFloat, transition: ContainedViewLayoutTransition) {
++        super.updateRevealOffset(offset: offset, transition: transition)
++
++        transition.updateFrame(node: self.contentContainerNode, frame: CGRect(origin: CGPoint(x: offset, y: self.contentContainerNode.frame.minY), size: self.contentContainerNode.bounds.size))
++    }
++
++    override func revealOptionsActiveStateUpdated(isActive: Bool, transition: ContainedViewLayoutTransition) {
++        super.revealOptionsActiveStateUpdated(isActive: isActive, transition: transition)
++
++        self.updateRevealOptionsHighlightedBackgroundNode(self.highlightedBackgroundNode, isHighlighted: self.isHighlighted, transition: transition, aboveNodes: [self.bottomStripeNode, self.topStripeNode, self.backgroundNode])
++    }
++}
+diff --git a/submodules/SettingsUI/Sources/AyoSettingsController.swift b/submodules/SettingsUI/Sources/AyoSettingsController.swift
+new file mode 100644
+index 0000000..5732c98
+--- /dev/null
++++ b/submodules/SettingsUI/Sources/AyoSettingsController.swift
+@@ -0,0 +1,361 @@
++import Foundation
++import UIKit
++import Display
++import SwiftSignalKit
++import TelegramCore
++import TelegramPresentationData
++import ItemListUI
++import PresentationDataUtils
++import AccountContext
++
++private final class AyoArguments {
++    let toggle: (String, Bool) -> Void
++    let select: (String) -> Void
++    init(toggle: @escaping (String, Bool) -> Void, select: @escaping (String) -> Void) {
++        self.toggle = toggle
++        self.select = select
++    }
++}
++
++private enum AyoRow {
++    case header(String)
++    case toggle(key: String, title: String, value: Bool)
++    case option(key: String, title: String, checked: Bool)
++    case disclosure(key: String, title: String, label: String, icon: UIImage?)
++    case action(key: String, title: String, destructive: Bool)
++    case footer(String)
++}
++
++private struct AyoSection {
++    let rows: [AyoRow]
++}
++
++private enum AyoEntry: ItemListNodeEntry {
++    case header(id: Int32, section: Int32, text: String)
++    case toggle(id: Int32, section: Int32, key: String, title: String, value: Bool)
++    case option(id: Int32, section: Int32, key: String, title: String, checked: Bool)
++    case disclosure(id: Int32, section: Int32, key: String, title: String, label: String, icon: UIImage?)
++    case action(id: Int32, section: Int32, key: String, title: String, destructive: Bool)
++    case footer(id: Int32, section: Int32, text: String)
++
++    var section: ItemListSectionId {
++        switch self {
++        case let .header(_, section, _), let .toggle(_, section, _, _, _), let .option(_, section, _, _, _), let .disclosure(_, section, _, _, _, _), let .action(_, section, _, _, _), let .footer(_, section, _):
++            return section
++        }
++    }
++
++    var stableId: Int32 {
++        switch self {
++        case let .header(id, _, _), let .toggle(id, _, _, _, _), let .option(id, _, _, _, _), let .disclosure(id, _, _, _, _, _), let .action(id, _, _, _, _), let .footer(id, _, _):
++            return id
++        }
++    }
++
++    static func ==(lhs: AyoEntry, rhs: AyoEntry) -> Bool {
++        switch (lhs, rhs) {
++        case let (.header(lId, lS, lT), .header(rId, rS, rT)):
++            return lId == rId && lS == rS && lT == rT
++        case let (.toggle(lId, lS, lK, lT, lV), .toggle(rId, rS, rK, rT, rV)):
++            return lId == rId && lS == rS && lK == rK && lT == rT && lV == rV
++        case let (.option(lId, lS, lK, lT, lV), .option(rId, rS, rK, rT, rV)):
++            return lId == rId && lS == rS && lK == rK && lT == rT && lV == rV
++        case let (.disclosure(lId, lS, lK, lT, lL, _), .disclosure(rId, rS, rK, rT, rL, _)):
++            return lId == rId && lS == rS && lK == rK && lT == rT && lL == rL
++        case let (.action(lId, lS, lK, lT, lD), .action(rId, rS, rK, rT, rD)):
++            return lId == rId && lS == rS && lK == rK && lT == rT && lD == rD
++        case let (.footer(lId, lS, lT), .footer(rId, rS, rT)):
++            return lId == rId && lS == rS && lT == rT
++        default:
++            return false
++        }
++    }
++
++    static func <(lhs: AyoEntry, rhs: AyoEntry) -> Bool {
++        return lhs.stableId < rhs.stableId
++    }
++
++    func item(presentationData: ItemListPresentationData, arguments: Any) -> ListViewItem {
++        let arguments = arguments as! AyoArguments
++        switch self {
++        case let .header(_, section, text):
++            return ItemListSectionHeaderItem(presentationData: presentationData, text: text, sectionId: section)
++        case let .toggle(_, section, key, title, value):
++            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: title, value: value, sectionId: section, style: .blocks, updated: { value in
++                arguments.toggle(key, value)
++            })
++        case let .option(_, section, key, title, checked):
++            return ItemListCheckboxItem(presentationData: presentationData, systemStyle: .glass, title: title, style: .left, checked: checked, zeroSeparatorInsets: false, sectionId: section, action: {
++                arguments.select(key)
++            })
++        case let .disclosure(_, section, key, title, label, icon):
++            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, icon: icon, title: title, label: label, labelStyle: .text, sectionId: section, style: .blocks, disclosureStyle: .arrow, action: {
++                arguments.select(key)
++            })
++        case let .action(_, section, key, title, destructive):
++            return ItemListActionItem(presentationData: presentationData, systemStyle: .glass, title: title, kind: destructive ? .destructive : .generic, alignment: .natural, sectionId: section, style: .blocks, action: {
++                arguments.select(key)
++            })
++        case let .footer(_, section, text):
++            return ItemListTextItem(presentationData: presentationData, text: .plain(text), sectionId: section)
++        }
++    }
++}
++
++private func ayoEntries(_ sections: [AyoSection]) -> [AyoEntry] {
++    var entries: [AyoEntry] = []
++    var id: Int32 = 0
++    for (sectionIndex, section) in sections.enumerated() {
++        let sectionId = Int32(sectionIndex)
++        for row in section.rows {
++            switch row {
++            case let .header(text):
++                entries.append(.header(id: id, section: sectionId, text: text))
++            case let .toggle(key, title, value):
++                entries.append(.toggle(id: id, section: sectionId, key: key, title: title, value: value))
++            case let .option(key, title, checked):
++                entries.append(.option(id: id, section: sectionId, key: key, title: title, checked: checked))
++            case let .disclosure(key, title, label, icon):
++                entries.append(.disclosure(id: id, section: sectionId, key: key, title: title, label: label, icon: icon))
++            case let .action(key, title, destructive):
++                entries.append(.action(id: id, section: sectionId, key: key, title: title, destructive: destructive))
++            case let .footer(text):
++                entries.append(.footer(id: id, section: sectionId, text: text))
++            }
++            id += 1
++        }
++    }
++    return entries
++}
++
++private func ayoListController(context: AccountContext, title: String, sectionsBuilder: @escaping () -> [AyoSection], toggle: @escaping (String, Bool) -> Void, select: @escaping (String, AyoArguments) -> Void) -> ViewController {
++    let refresh = ValuePromise<Int>(0, ignoreRepeated: false)
++    var counter = 0
++    func reload() {
++        counter += 1
++        refresh.set(counter)
++    }
++
++    var argumentsRef: AyoArguments?
++    let arguments = AyoArguments(toggle: { key, value in
++        toggle(key, value)
++        reload()
++    }, select: { key in
++        if let argumentsRef {
++            select(key, argumentsRef)
++        }
++    })
++    argumentsRef = arguments
++
++    let signal = combineLatest(queue: .mainQueue(), context.sharedContext.presentationData, refresh.get())
++    |> map { presentationData, _ -> (ItemListControllerState, (ItemListNodeState, Any)) in
++        var presentationData = presentationData
++        presentationData = presentationData.withUpdated(theme: presentationData.theme.withModalBlocksBackground())
++        let controllerState = ItemListControllerState(presentationData: ItemListPresentationData(presentationData), title: .text(title), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back))
++        let listState = ItemListNodeState(presentationData: ItemListPresentationData(presentationData), entries: ayoEntries(sectionsBuilder()), style: .blocks, animateChanges: false)
++        return (controllerState, (listState, arguments))
++    }
++
++    return ItemListController(context: context, state: signal)
++}
++
++// MARK: - Hub
++
++public func ayoSettingsController(context: AccountContext) -> ViewController {
++    weak var hubController: ViewController?
++    let icon = PresentationResourcesSettings.ayoSettings
++
++    let sections: () -> [AyoSection] = {
++        return [
++            AyoSection(rows: [
++                .disclosure(key: "open:ghost", title: "Режим призрака", label: AyuSettings.ghostModeEnabled ? "Вкл" : "", icon: icon),
++                .disclosure(key: "open:spy", title: "Шпион", label: "", icon: icon),
++                .disclosure(key: "open:custom", title: "Кастомизация", label: "", icon: icon),
++                .disclosure(key: "open:limits", title: "Ограничения", label: "", icon: icon),
++                .disclosure(key: "open:appearance", title: "Оформление", label: "", icon: icon),
++            ]),
++            AyoSection(rows: [
++                .footer("AyGraam — форк Telegram с приватностью и кастомизацией. Часть изменений применяется после перезапуска приложения."),
++            ]),
++        ]
++    }
++
++    let controller = ayoListController(context: context, title: "Настройки AyGraam", sectionsBuilder: sections, toggle: { _, _ in }, select: { key, _ in
++        guard key.hasPrefix("open:") else {
++            return
++        }
++        let target = String(key.dropFirst("open:".count))
++        let sub: ViewController
++        switch target {
++        case "ghost": sub = ayoGhostController(context: context)
++        case "spy": sub = ayoSpyController(context: context)
++        case "custom": sub = ayoCustomController(context: context)
++        case "limits": sub = ayoLimitsController(context: context)
++        case "appearance": sub = ayoAppearanceController(context: context)
++        default: return
++        }
++        hubController?.push(sub)
++    })
++    hubController = controller
++    return controller
++}
++
++// MARK: - Ghost mode
++
++private func ayoGhostController(context: AccountContext) -> ViewController {
++    let sections: () -> [AyoSection] = {
++        return [
++            AyoSection(rows: [
++                .header("РЕЖИМ ПРИЗРАКА"),
++                .toggle(key: "master", title: "Режим призрака", value: AyuSettings.ghostModeEnabled),
++                .toggle(key: "read", title: "Не отмечать прочитанным", value: AyuSettings.dontReadMessages),
++                .toggle(key: "typing", title: "Не показывать «печатает»", value: AyuSettings.dontSendTyping),
++                .toggle(key: "online", title: "Не показывать «в сети»", value: AyuSettings.dontSendOnline),
++                .footer("Собеседники не увидят, что вы прочитали сообщение, печатаете или находитесь в приложении."),
++            ]),
++            AyoSection(rows: [
++                .header("ОТПРАВКА"),
++                .toggle(key: "silent", title: "Всегда без звука", value: AyuSettings.sendSilentlyByDefault),
++                .footer("Исходящие сообщения отправляются без звука. Долгое нажатие на «отправить» → «со звуком» по-прежнему работает."),
++            ]),
++        ]
++    }
++    return ayoListController(context: context, title: "Режим призрака", sectionsBuilder: sections, toggle: { key, value in
++        switch key {
++        case "master": AyuSettings.ghostModeEnabled = value
++        case "read": AyuSettings.dontReadMessages = value
++        case "typing": AyuSettings.dontSendTyping = value
++        case "online": AyuSettings.dontSendOnline = value
++        case "silent": AyuSettings.sendSilentlyByDefault = value
++        default: break
++        }
++    }, select: { _, _ in })
++}
++
++// MARK: - Spy
++
++private func ayoSpyController(context: AccountContext) -> ViewController {
++    weak var controllerRef: ViewController?
++    let sections: () -> [AyoSection] = {
++        return [
++            AyoSection(rows: [
++                .header("ИСТОРИЯ СООБЩЕНИЙ"),
++                .toggle(key: "keepDeleted", title: "Сохранять удалённые", value: AyuSettings.keepDeletedMessages),
++                .toggle(key: "keepEdits", title: "Сохранять историю правок", value: AyuSettings.keepEditHistory),
++                .toggle(key: "translucentDeleted", title: "Удалённые полупрозрачными", value: AyuSettings.translucentDeleted),
++                .toggle(key: "notifyDeletedEdited", title: "Уведомлять об удалении и правках", value: AyuSettings.notifyDeletedEdited),
++                .action(key: "clear", title: "Очистить сохранённую историю", destructive: true),
++                .footer("Удалённые собеседником сообщения остаются в чате с пометкой 🗑. Прошлые версии изменённых сообщений — в меню сообщения → «История правок». Уведомления приходят по личным чатам, пока AyoGram запущен."),
++            ]),
++        ]
++    }
++    let controller = ayoListController(context: context, title: "Шпион", sectionsBuilder: sections, toggle: { key, value in
++        switch key {
++        case "keepDeleted": AyuSettings.keepDeletedMessages = value
++        case "keepEdits": AyuSettings.keepEditHistory = value
++        case "translucentDeleted": AyuSettings.translucentDeleted = value
++        case "notifyDeletedEdited": AyuSettings.notifyDeletedEdited = value
++        default: break
++        }
++    }, select: { key, _ in
++        if key == "clear" {
++            let presentationData = context.sharedContext.currentPresentationData.with { $0 }
++            controllerRef?.present(textAlertController(context: context, title: nil, text: "Удалить сохранённые удалённые сообщения и историю правок?", actions: [
++                TextAlertAction(type: .genericAction, title: presentationData.strings.Common_Cancel, action: {}),
++                TextAlertAction(type: .defaultDestructiveAction, title: presentationData.strings.Common_Delete, action: {
++                    AyuMessageHistory.shared.clear()
++                })
++            ]), in: .window(.root))
++        }
++    })
++    controllerRef = controller
++    return controller
++}
++
++// MARK: - Customization
++
++private func ayoCustomController(context: AccountContext) -> ViewController {
++    weak var controllerRef: ViewController?
++    let sections: () -> [AyoSection] = {
++        let cacheInterval = AyuSettings.autoCacheCleanInterval
++        return [
++            AyoSection(rows: [
++                .disclosure(key: "appearance", title: "Оформление: цвета, форма, шрифт", label: "", icon: PresentationResourcesSettings.ayoSettings),
++            ]),
++            AyoSection(rows: [
++                .header("ИНТЕРФЕЙС"),
++                .toggle(key: "seconds", title: "Секунды во времени сообщений", value: AyuSettings.showSeconds),
++                .toggle(key: "disableAds", title: "Скрывать рекламу в каналах", value: AyuSettings.disableAds),
++                .toggle(key: "uploadProgress", title: "Проценты загрузки при отправке", value: AyuSettings.showUploadProgress),
++                .toggle(key: "chatListButton", title: "Кнопка AyGraam на главном экране", value: AyuSettings.showChatListSettingsButton),
++                .toggle(key: "transferLiveActivity", title: "Передача файлов в Dynamic Island", value: AyuSettings.transferLiveActivity),
++                .toggle(key: "callLiveActivity", title: "Звонок в Dynamic Island", value: AyuSettings.callLiveActivity),
++                .toggle(key: "unlockFrameRate", title: "Экспорт видео до 60 FPS", value: AyuSettings.unlockFrameRate),
++            ]),
++            AyoSection(rows: [
++                .header("АВТООЧИСТКА КЭША"),
++                .option(key: "cache:0", title: "Выключена", checked: cacheInterval == 0),
++                .option(key: "cache:-1", title: "При каждом запуске", checked: cacheInterval == -1),
++                .option(key: "cache:86400", title: "Раз в день", checked: cacheInterval == 86400),
++                .option(key: "cache:604800", title: "Раз в неделю", checked: cacheInterval == 604800),
++                .footer("Удаляет скачанные фото, видео, файлы, музыку и истории. Стикеры и аватарки остаются. Сообщения не удаляются — медиа скачается заново при открытии."),
++            ]),
++        ]
++    }
++    let controller = ayoListController(context: context, title: "Кастомизация", sectionsBuilder: sections, toggle: { key, value in
++        switch key {
++        case "seconds": AyuSettings.showSeconds = value
++        case "disableAds": AyuSettings.disableAds = value
++        case "uploadProgress": AyuSettings.showUploadProgress = value
++        case "chatListButton": AyuSettings.showChatListSettingsButton = value
++        case "transferLiveActivity":
++            AyuSettings.transferLiveActivity = value
++            NotificationCenter.default.post(name: Notification.Name("AyGraamTransferPreference"), object: nil)
++        case "callLiveActivity": AyuSettings.callLiveActivity = value
++        case "unlockFrameRate": AyuSettings.unlockFrameRate = value
++        default: break
++        }
++    }, select: { key, _ in
++        if key == "appearance" {
++            controllerRef?.push(ayoAppearanceController(context: context))
++            return
++        }
++        if key.hasPrefix("cache:"), let value = Int(key.dropFirst("cache:".count)) {
++            AyuSettings.autoCacheCleanInterval = value
++        }
++    })
++    controllerRef = controller
++    return controller
++}
++
++// MARK: - Limits & restrictions
++
++private func ayoLimitsController(context: AccountContext) -> ViewController {
++    let sections: () -> [AyoSection] = {
++        return [
++            AyoSection(rows: [
++                .header("ЗАЩИЩЁННЫЕ ЧАТЫ"),
++                .toggle(key: "copy", title: "Обходить запрет копирования", value: AyuSettings.bypassCopyProtection),
++                .toggle(key: "screenshots", title: "Разрешить скриншоты", value: AyuSettings.allowScreenshots),
++                .toggle(key: "screenshotNotify", title: "Не уведомлять о скриншотах", value: AyuSettings.dontNotifyScreenshots),
++                .footer("Копирование, сохранение и скриншоты в защищённых чатах. Изменения применяются после повторного открытия чата."),
++            ]),
++            AyoSection(rows: [
++                .header("ЛИМИТЫ"),
++                .toggle(key: "removeAllLimits", title: "Увеличить локальные лимиты", value: AyuSettings.removeAllLimits),
++                .footer("Снимает ограничения клиента на число закреплённых чатов, сохранённых стикеров и GIF, папок и т.п. Сервер Telegram всё равно держит свой лимит, поэтому лишние элементы хранятся только на этом устройстве и на других устройствах могут не появиться."),
++            ]),
++        ]
++    }
++    return ayoListController(context: context, title: "Ограничения", sectionsBuilder: sections, toggle: { key, value in
++        switch key {
++        case "copy": AyuSettings.bypassCopyProtection = value
++        case "screenshots": AyuSettings.allowScreenshots = value
++        case "screenshotNotify": AyuSettings.dontNotifyScreenshots = value
++        case "removeAllLimits":
++            AyuSettings.removeAllLimits = value
++            AyuSettings.unlimitedPins = value
++        default: break
++        }
++    }, select: { _, _ in })
++}
+diff --git a/submodules/SettingsUI/Sources/DeleteAccountOptionsController.swift b/submodules/SettingsUI/Sources/DeleteAccountOptionsController.swift
+index 588fc00..3466681 100644
+--- a/submodules/SettingsUI/Sources/DeleteAccountOptionsController.swift
++++ b/submodules/SettingsUI/Sources/DeleteAccountOptionsController.swift
+@@ -201,15 +201,15 @@ public func deleteAccountOptionsController(context: AccountContext, navigationCo
+         |> take(1)
+         |> deliverOnMainQueue
+         ).start(next: { accountAndPeer, accountsAndPeers in
+-            var maximumAvailableAccounts: Int = 3
++            var maximumAvailableAccounts: Int = 1000
+             if accountAndPeer?.1.isPremium == true && !context.account.testingEnvironment {
+-                maximumAvailableAccounts = 4
++                maximumAvailableAccounts = 1000
+             }
+             var count: Int = 1
+             for (accountContext, peer, _) in accountsAndPeers {
+                 if !accountContext.account.testingEnvironment {
+                     if peer.isPremium {
+-                        maximumAvailableAccounts = 4
++                        maximumAvailableAccounts = 1000
+                     }
+                     count += 1
+                 }
+diff --git a/submodules/SettingsUI/Sources/LogoutOptionsController.swift b/submodules/SettingsUI/Sources/LogoutOptionsController.swift
+index a884524..749cf0c 100644
+--- a/submodules/SettingsUI/Sources/LogoutOptionsController.swift
++++ b/submodules/SettingsUI/Sources/LogoutOptionsController.swift
+@@ -142,15 +142,15 @@ public func logoutOptionsController(context: AccountContext, navigationControlle
+         |> take(1)
+         |> deliverOnMainQueue
+         ).start(next: { accountAndPeer, accountsAndPeers in
+-            var maximumAvailableAccounts: Int = 3
++            var maximumAvailableAccounts: Int = 1000
+             if accountAndPeer?.1.isPremium == true && !context.account.testingEnvironment {
+-                maximumAvailableAccounts = 4
++                maximumAvailableAccounts = 1000
+             }
+             var count: Int = 1
+             for (accountContext, peer, _) in accountsAndPeers {
+                 if !accountContext.account.testingEnvironment {
+                     if peer.isPremium {
+-                        maximumAvailableAccounts = 4
++                        maximumAvailableAccounts = 1000
+                     }
+                     count += 1
+                 }
+diff --git a/submodules/SettingsUI/Sources/Themes/ThemeSettingsController.swift b/submodules/SettingsUI/Sources/Themes/ThemeSettingsController.swift
+index 2879e01..74b4c87 100644
+--- a/submodules/SettingsUI/Sources/Themes/ThemeSettingsController.swift
++++ b/submodules/SettingsUI/Sources/Themes/ThemeSettingsController.swift
+@@ -46,6 +46,7 @@ private final class ThemeSettingsControllerArguments {
+     let editTheme: (PresentationCloudTheme) -> Void
+     let themeContextAction: (Bool, PresentationThemeReference, ASDisplayNode, ContextGesture?) -> Void
+     let colorContextAction: (Bool, PresentationThemeReference, ThemeSettingsColorOption?, ASDisplayNode, ContextGesture?) -> Void
++    var openAyoAppearance: () -> Void = {}
+     
+     init(
+         context: AccountContext,
+@@ -136,6 +137,7 @@ private enum ThemeSettingsControllerEntry: ItemListNodeEntry {
+     case autoNightTheme(PresentationTheme, String, String)
+     case textSize(PresentationTheme, String, String)
+     case bubbleSettings(PresentationTheme, String, String)
++    case ayoAppearance(PresentationTheme)
+     case iconHeader(PresentationTheme, String)
+     case iconItem(PresentationTheme, PresentationStrings, [PresentationAppIcon], Bool, String?)
+     case powerSaving
+@@ -151,7 +153,7 @@ private enum ThemeSettingsControllerEntry: ItemListNodeEntry {
+                 return ThemeSettingsControllerSection.chatPreview.rawValue
+             case .bubbleMode, .autoNight, .autoNightTheme:
+                 return ThemeSettingsControllerSection.nightMode.rawValue
+-            case .textSize, .bubbleSettings:
++            case .textSize, .bubbleSettings, .ayoAppearance:
+                 return ThemeSettingsControllerSection.message.rawValue
+             case .iconHeader, .iconItem:
+                 return ThemeSettingsControllerSection.icon.rawValue
+@@ -167,41 +169,43 @@ private enum ThemeSettingsControllerEntry: ItemListNodeEntry {
+         case .themeListHeader:
+             return 0
+         case .chatPreview:
+-            return 1
++            return 10
+         case .themes:
+-            return 2
++            return 20
+         case .chatTheme:
+-            return 3
++            return 30
+         case .wallpaper:
+-            return 4
++            return 40
+         case .nameColor:
+-            return 5
++            return 50
+         case .bubbleMode:
+-            return 6
++            return 60
+         case .autoNight:
+-            return 7
++            return 70
+         case .autoNightTheme:
+-            return 8
++            return 80
++        case .ayoAppearance:
++            return 85
+         case .textSize:
+-            return 9
++            return 90
+         case .bubbleSettings:
+-            return 10
++            return 100
+         case .powerSaving:
+-            return 11
++            return 110
+         case .stickersAndEmoji:
+-            return 12
++            return 120
+         case .iconHeader:
+-            return 13
++            return 130
+         case .iconItem:
+-            return 14
++            return 140
+         case .otherHeader:
+-            return 15
++            return 150
+         case .sendWithCmdEnter:
+-            return 16
++            return 160
+         case .showNextMediaOnTap:
+-            return 17
++            return 170
+         case .showNextMediaOnTapInfo:
+-            return 18
++            return 180
+         }
+     }
+     
+@@ -261,6 +265,12 @@ private enum ThemeSettingsControllerEntry: ItemListNodeEntry {
+                 } else {
+                     return false
+                 }
++            case let .ayoAppearance(lhsTheme):
++                if case let .ayoAppearance(rhsTheme) = rhs, lhsTheme === rhsTheme {
++                    return true
++                } else {
++                    return false
++                }
+             case let .bubbleSettings(lhsTheme, lhsText, lhsValue):
+                 if case let .bubbleSettings(rhsTheme, rhsText, rhsValue) = rhs, lhsTheme === rhsTheme, lhsText == rhsText, lhsValue == rhsValue {
+                     return true
+@@ -379,6 +389,10 @@ private enum ThemeSettingsControllerEntry: ItemListNodeEntry {
+                 return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, icon: nil, title: text, label: value, labelStyle: .text, sectionId: self.section, style: .blocks, disclosureStyle: .arrow, action: {
+                     arguments.openTextSize()
+                 })
++            case .ayoAppearance:
++                return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, icon: PresentationResourcesSettings.ayoSettings, title: "Оформление AyGraam: цвета, форма, шрифт", label: "", labelStyle: .text, sectionId: self.section, style: .blocks, disclosureStyle: .arrow, action: {
++                    arguments.openAyoAppearance()
++                })
+             case let .bubbleSettings(_, text, value):
+                 return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, icon: nil, title: text, label: value, labelStyle: .text, sectionId: self.section, style: .blocks, disclosureStyle: .arrow, action: {
+                     arguments.openBubbleSettings()
+@@ -502,6 +516,7 @@ private func themeSettingsControllerEntries(
+             textSizeValue = "\(Int(presentationThemeSettings.fontSize.baseDisplaySize))pt / \(Int(presentationThemeSettings.listsFontSize.baseDisplaySize))pt"
+         }
+     }
++    entries.append(.ayoAppearance(presentationData.theme))
+     entries.append(.textSize(presentationData.theme, strings.Appearance_TextSizeSetting, textSizeValue))
+     entries.append(.bubbleSettings(presentationData.theme, strings.Appearance_BubbleCornersSetting, ""))
+     entries.append(.powerSaving)
+@@ -1116,6 +1131,9 @@ public func themeSettingsController(context: AccountContext, focusOnItemTag: The
+         })
+     })
+ 
++    arguments.openAyoAppearance = {
++        pushControllerImpl?(ayoAppearanceController(context: context))
++    }
+     let previousBubbleMode = Atomic<Bool?>(value: nil)
+     
+     let signal = combineLatest(
+diff --git a/submodules/TelegramCallsUI/BUILD b/submodules/TelegramCallsUI/BUILD
+index b984db7..1d86328 100644
+--- a/submodules/TelegramCallsUI/BUILD
++++ b/submodules/TelegramCallsUI/BUILD
+@@ -64,6 +64,7 @@ swift_library(
+         "//submodules/SSignalKit/SSignalKit",
+         "//submodules/Postbox:Postbox",
+     	"//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
++        "//submodules/AyoCallActivity:AyoCallActivity",
+         "//submodules/Display:Display",
+         "//submodules/TelegramPresentationData:TelegramPresentationData",
+         "//submodules/TelegramUIPreferences:TelegramUIPreferences",
+diff --git a/submodules/TelegramCallsUI/Sources/AyoCallLiveActivityManager.swift b/submodules/TelegramCallsUI/Sources/AyoCallLiveActivityManager.swift
+new file mode 100644
+index 0000000..3b68230
+--- /dev/null
++++ b/submodules/TelegramCallsUI/Sources/AyoCallLiveActivityManager.swift
+@@ -0,0 +1,131 @@
++import Foundation
++import SwiftSignalKit
++import TelegramCore
++import AccountContext
++import TelegramAudio
++import AyoCallActivity
++#if canImport(ActivityKit)
++import ActivityKit
++#endif
++
++/// Ayo: mirrors the current 1-on-1 call into a Live Activity (Dynamic Island / lock screen)
++/// and performs the actions of its buttons.
++final class AyoCallLiveActivityManager {
++    private weak var call: PresentationCallImpl?
++    private var stateDisposable: Disposable?
++    private var activity: Any?
++    private var isMuted = false
++    private var isSpeaker = false
++    private var isVideo = false
++
++    init() {
++    }
++
++    deinit {
++        self.stateDisposable?.dispose()
++    }
++
++    func setCall(_ call: PresentationCallImpl?) {
++        if self.call === call {
++            return
++        }
++        self.stateDisposable?.dispose()
++        self.stateDisposable = nil
++        self.endActivity()
++        self.call = call
++
++        guard let call, AyuSettings.callLiveActivity else {
++            return
++        }
++
++        AyoCallActionHandler.handler = { [weak self] action in
++            self?.perform(action)
++        }
++
++        let peerName = call.peer?.compactDisplayTitle ?? ""
++        self.stateDisposable = (combineLatest(queue: .mainQueue(), call.state, call.isMuted, call.audioOutputState)
++        |> deliverOnMainQueue).startStrict(next: { [weak self] state, isMuted, audioOutputState in
++            self?.update(peerName: peerName, state: state, isMuted: isMuted, audioOutput: audioOutputState.1)
++        })
++    }
++
++    private func update(peerName: String, state: PresentationCallState, isMuted: Bool, audioOutput: AudioSessionOutput?) {
++        self.isMuted = isMuted
++        self.isSpeaker = audioOutput == .speaker
++        if case .active = state.videoState {
++            self.isVideo = true
++        } else {
++            self.isVideo = false
++        }
++
++        var connectedSince: Date?
++        let statusText: String
++        switch state.state {
++        case .waiting, .requesting:
++            statusText = "Вызов…"
++        case .ringing:
++            statusText = "Входящий звонок"
++        case .connecting:
++            statusText = "Соединение…"
++        case let .active(startTime, _, _), let .reconnecting(startTime, _, _):
++            connectedSince = Date(timeIntervalSinceReferenceDate: startTime)
++            statusText = ""
++        case .terminating, .terminated:
++            self.endActivity()
++            return
++        }
++
++        if #available(iOS 16.2, *) {
++            let content = AyoCallAttributes.ContentState(connectedSince: connectedSince, statusText: statusText, isMuted: self.isMuted, isSpeaker: self.isSpeaker, isVideo: self.isVideo)
++            if let activity = self.activity as? Activity<AyoCallAttributes> {
++                Task {
++                    await activity.update(ActivityContent(state: content, staleDate: nil))
++                }
++            } else {
++                guard ActivityAuthorizationInfo().areActivitiesEnabled else {
++                    return
++                }
++                let attributes = AyoCallAttributes(peerName: peerName, initials: ayoInitials(peerName))
++                self.activity = try? Activity<AyoCallAttributes>.request(attributes: attributes, content: ActivityContent(state: content, staleDate: nil), pushType: nil)
++            }
++        }
++    }
++
++    private func endActivity() {
++        if #available(iOS 16.2, *) {
++            if let activity = self.activity as? Activity<AyoCallAttributes> {
++                Task {
++                    await activity.end(nil, dismissalPolicy: .immediate)
++                }
++            }
++        }
++        self.activity = nil
++    }
++
++    private func perform(_ action: AyoCallAction) {
++        guard let call = self.call else {
++            return
++        }
++        switch action {
++        case .toggleMute:
++            call.toggleIsMuted()
++        case .toggleSpeaker:
++            call.setCurrentAudioOutput(self.isSpeaker ? .builtin : .speaker)
++        case .toggleVideo:
++            if self.isVideo {
++                call.disableVideo()
++            } else {
++                call.requestVideo()
++            }
++        case .hangUp:
++            let _ = call.hangUp().startStandalone()
++        }
++    }
++}
++
++private func ayoInitials(_ name: String) -> String {
++    let parts = name.split(separator: " ").prefix(2)
++    let letters = parts.compactMap { $0.first }.map { String($0) }
++    let result = letters.joined().uppercased()
++    return result.isEmpty ? "?" : result
++}
+diff --git a/submodules/TelegramCallsUI/Sources/PresentationCallManager.swift b/submodules/TelegramCallsUI/Sources/PresentationCallManager.swift
+index 78871f5..70d0bd0 100644
+--- a/submodules/TelegramCallsUI/Sources/PresentationCallManager.swift
++++ b/submodules/TelegramCallsUI/Sources/PresentationCallManager.swift
+@@ -55,6 +55,8 @@ public final class PresentationCallManagerImpl: PresentationCallManager {
+     private let audioSession: ManagedAudioSession
+     private let callKitIntegration: CallKitIntegration?
+     
++    private let ayoLiveActivityManager = AyoCallLiveActivityManager()
++    
+     private var currentCallValue: PresentationCallImpl?
+     private var currentCall: PresentationCallImpl? {
+         return self.currentCallValue
+@@ -715,6 +717,7 @@ public final class PresentationCallManagerImpl: PresentationCallManager {
+         
+         if self.currentCallValue !== value {
+             self.currentCallValue = value
++            self.ayoLiveActivityManager.setCall(value)
+             
+             self.callToConferenceDisposable?.dispose()
+             self.callToConferenceDisposable = nil
+diff --git a/submodules/TelegramCore/Sources/Account/AccountManager.swift b/submodules/TelegramCore/Sources/Account/AccountManager.swift
+index 6e92795..c58edd0 100644
+--- a/submodules/TelegramCore/Sources/Account/AccountManager.swift
++++ b/submodules/TelegramCore/Sources/Account/AccountManager.swift
+@@ -267,6 +267,12 @@ public func performAppGroupUpgrades(appGroupPath: String, rootPath: String) {
+     DispatchQueue.global(qos: .default).async {
+         let _ = try? FileManager.default.createDirectory(at: URL(fileURLWithPath: rootPath), withIntermediateDirectories: true, attributes: nil)
+ 
++        // Ayo: in sideloaded builds the "app group" is the app's own Library directory
++        // (see AppDelegate fallback); never wipe system folders and our own data there.
++        if URL(fileURLWithPath: appGroupPath).lastPathComponent == "Library" {
++            return
++        }
++
+         if let items = FileManager.default.enumerator(at: URL(fileURLWithPath: appGroupPath), includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants], errorHandler: nil) {
+             let allowedDirectories: [String] = [
+                 "telegram-data",
+diff --git a/submodules/TelegramCore/Sources/AyuMessageHistory.swift b/submodules/TelegramCore/Sources/AyuMessageHistory.swift
+new file mode 100644
+index 0000000..14fce4f
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/AyuMessageHistory.swift
+@@ -0,0 +1,176 @@
++import Foundation
++import Postbox
++import UserNotifications
++
++/// AyuGram-style local message history: remembers which messages were deleted
++/// by the other side and the previous texts of edited messages.
++/// Stored as a JSON file in the app's Library directory, independent of Postbox.
++public final class AyuMessageHistory {
++    public struct EditEntry: Codable, Equatable {
++        public let date: Int32
++        public let text: String
++    }
++
++    private struct Storage: Codable {
++        var deleted: [String: Int32] = [:]
++        var edits: [String: [EditEntry]] = [:]
++    }
++
++    public static let shared = AyuMessageHistory()
++
++    private let lock = NSLock()
++    private var storage: Storage
++    private let path: String
++    private let saveQueue = DispatchQueue(label: "org.ayogram.message-history")
++    private var saveScheduled = false
++
++    private static let maxEditsPerMessage = 50
++
++    private init() {
++        // Kept outside of Telegram's data and cache folders so cache cleanup never touches it.
++        let baseUrl = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? URL(fileURLWithPath: NSTemporaryDirectory())
++        let directoryUrl = baseUrl.appendingPathComponent("AyGraam", isDirectory: true)
++        let _ = try? FileManager.default.createDirectory(at: directoryUrl, withIntermediateDirectories: true, attributes: nil)
++        self.path = directoryUrl.appendingPathComponent("message-history.json").path
++
++        if let data = try? Data(contentsOf: URL(fileURLWithPath: self.path)), let decoded = try? JSONDecoder().decode(Storage.self, from: data) {
++            self.storage = decoded
++        } else {
++            self.storage = Storage()
++        }
++    }
++
++    private static func key(_ id: MessageId, account: PeerId) -> String {
++        return "\(account.toInt64()):\(id.peerId.toInt64()):\(id.namespace):\(id.id)"
++    }
++
++    public func isDeleted(_ id: MessageId, account: PeerId) -> Bool {
++        self.lock.lock()
++        defer { self.lock.unlock() }
++        return self.storage.deleted[AyuMessageHistory.key(id, account: account)] != nil
++    }
++
++    public func edits(for id: MessageId, account: PeerId) -> [EditEntry] {
++        self.lock.lock()
++        defer { self.lock.unlock() }
++        return self.storage.edits[AyuMessageHistory.key(id, account: account)] ?? []
++    }
++
++    public func markDeleted(_ ids: [MessageId], account: PeerId, date: Int32) {
++        if ids.isEmpty {
++            return
++        }
++        self.lock.lock()
++        for id in ids {
++            self.storage.deleted[AyuMessageHistory.key(id, account: account)] = date
++        }
++        self.lock.unlock()
++        self.scheduleSave()
++    }
++
++    public func recordEdit(_ id: MessageId, account: PeerId, previousText: String, date: Int32) {
++        let key = AyuMessageHistory.key(id, account: account)
++        self.lock.lock()
++        var entries = self.storage.edits[key] ?? []
++        if entries.last?.text != previousText {
++            entries.append(EditEntry(date: date, text: previousText))
++            if entries.count > AyuMessageHistory.maxEditsPerMessage {
++                entries.removeFirst(entries.count - AyuMessageHistory.maxEditsPerMessage)
++            }
++            self.storage.edits[key] = entries
++        }
++        self.lock.unlock()
++        self.scheduleSave()
++    }
++
++    public func clear() {
++        self.lock.lock()
++        self.storage = Storage()
++        self.lock.unlock()
++        self.scheduleSave()
++    }
++
++    private func scheduleSave() {
++        self.lock.lock()
++        if self.saveScheduled {
++            self.lock.unlock()
++            return
++        }
++        self.saveScheduled = true
++        self.lock.unlock()
++
++        self.saveQueue.asyncAfter(deadline: .now() + 0.3, execute: { [weak self] in
++            guard let self else {
++                return
++            }
++            self.lock.lock()
++            let snapshot = self.storage
++            self.saveScheduled = false
++            self.lock.unlock()
++
++            if let data = try? JSONEncoder().encode(snapshot) {
++                let _ = try? data.write(to: URL(fileURLWithPath: self.path), options: [.atomic, .completeFileProtection])
++            }
++        })
++    }
++}
++
++/// Keeps messages deleted by the server in Postbox and remembers them as deleted.
++/// Returns the ids that still have to be deleted for real (not present locally).
++func ayoKeepDeletedMessages(transaction: Transaction, account: PeerId, ids: [MessageId]) -> [MessageId] {
++    var kept: [MessageId] = []
++    var remaining: [MessageId] = []
++    for id in ids {
++        // Only regular cloud messages: scheduled/quick-reply copies are removed by the server on send.
++        if id.namespace == Namespaces.Message.Cloud && transaction.getMessage(id) != nil {
++            kept.append(id)
++        } else {
++            remaining.append(id)
++        }
++    }
++    if kept.isEmpty {
++        return remaining
++    }
++    let timestamp = Int32(CFAbsoluteTimeGetCurrent() + kCFAbsoluteTimeIntervalSince1970)
++    AyuMessageHistory.shared.markDeleted(kept, account: account, date: timestamp)
++    if AyuSettings.notifyDeletedEdited {
++        for id in kept {
++            if let message = transaction.getMessage(id), ayoShouldNotify(message) {
++                let name = message.author?.debugDisplayTitle ?? ""
++                ayoPostNotification(title: "🗑 \(name) удалил(а) сообщение", body: ayoPreviewText(message.text))
++            }
++        }
++    }
++    for id in kept {
++        // Rewrite the message unchanged so chat views re-render it with the deleted mark.
++        transaction.updateMessage(id, update: { currentMessage in
++            return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: currentMessage.tags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: currentMessage.forwardInfo.flatMap(StoreMessageForwardInfo.init), authorId: currentMessage.author?.id, text: currentMessage.text, attributes: currentMessage.attributes, media: currentMessage.media))
++        })
++    }
++    return remaining
++}
++
++/// Only incoming messages in private chats, to avoid noise from groups and channels.
++func ayoShouldNotify(_ message: Message) -> Bool {
++    return message.flags.contains(.Incoming) && message.id.peerId.namespace == Namespaces.Peer.CloudUser
++}
++
++func ayoPreviewText(_ text: String) -> String {
++    if text.isEmpty {
++        return "[медиа]"
++    }
++    if text.count > 300 {
++        return String(text.prefix(300)) + "…"
++    }
++    return text
++}
++
++func ayoPostNotification(title: String, body: String) {
++    let content = UNMutableNotificationContent()
++    content.title = title
++    content.body = body
++    content.sound = UNNotificationSound.default
++    content.userInfo = ["ayo": true]
++    let request = UNNotificationRequest(identifier: "ayo-\(UUID().uuidString)", content: content, trigger: nil)
++    UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
++}
+diff --git a/submodules/TelegramCore/Sources/AyuSettings.swift b/submodules/TelegramCore/Sources/AyuSettings.swift
+new file mode 100644
+index 0000000..36ee1d0
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/AyuSettings.swift
+@@ -0,0 +1,173 @@
++import Foundation
++
++/// AyuGram-style local settings. Stored in UserDefaults so they can be read
++/// synchronously from any thread (network layer, UI).
++public enum AyuSettings {
++    private static let defaults = UserDefaults.standard
++
++    private static func readFlag(_ key: String, _ def: Bool = false) -> Bool {
++        if defaults.object(forKey: key) == nil { return def }
++        return defaults.bool(forKey: key)
++    }
++    private static func writeFlag(_ key: String, _ value: Bool) {
++        defaults.set(value, forKey: key)
++    }
++
++    private static func readInt(_ key: String, _ def: Int = 0) -> Int {
++        if defaults.object(forKey: key) == nil { return def }
++        return defaults.integer(forKey: key)
++    }
++    private static func writeInt(_ key: String, _ value: Int) {
++        defaults.set(value, forKey: key)
++    }
++
++    /// Automatic media cache cleanup: 0 = off, -1 = on every launch, otherwise interval in seconds.
++    public static var autoCacheCleanInterval: Int {
++        get { return readInt("ayo.autoCacheCleanInterval") }
++        set { writeInt("ayo.autoCacheCleanInterval", newValue) }
++    }
++
++    private static func readColors(_ key: String) -> [UInt32] {
++        guard let values = defaults.array(forKey: key) as? [NSNumber] else { return [] }
++        return values.map { $0.uint32Value }
++    }
++    private static func writeColors(_ key: String, _ value: [UInt32]) {
++        if value.isEmpty {
++            defaults.removeObject(forKey: key)
++        } else {
++            defaults.set(value.map { NSNumber(value: $0) }, forKey: key)
++        }
++    }
++
++    // Appearance (applied when the theme is rebuilt / after restart)
++    /// "" = system, "rounded", "serif", "mono" or a font family name. Read directly by Display/Font.swift.
++    public static var appFont: String {
++        get { return defaults.string(forKey: "ayo.appFont") ?? "" }
++        set { defaults.set(newValue, forKey: "ayo.appFont") }
++    }
++    /// 0 = default, 1 = no tail, 2 = equal corners, 3 = rectangular
++    public static var bubbleShape: Int {
++        get { return readInt("ayo.bubbleShape") }
++        set { writeInt("ayo.bubbleShape", newValue) }
++    }
++    /// 0xRRGGBB colors, 1–4 entries make a gradient; empty = theme default
++    public static var outgoingBubbleColors: [UInt32] {
++        get { return readColors("ayo.outgoingBubbleColors") }
++        set { writeColors("ayo.outgoingBubbleColors", newValue) }
++    }
++    public static var incomingBubbleColors: [UInt32] {
++        get { return readColors("ayo.incomingBubbleColors") }
++        set { writeColors("ayo.incomingBubbleColors", newValue) }
++    }
++    /// 0 = automatic
++    public static var outgoingTextColor: UInt32 {
++        get { return UInt32(truncatingIfNeeded: readInt("ayo.outgoingTextColor")) }
++        set { writeInt("ayo.outgoingTextColor", Int(newValue)) }
++    }
++    public static var incomingTextColor: UInt32 {
++        get { return UInt32(truncatingIfNeeded: readInt("ayo.incomingTextColor")) }
++        set { writeInt("ayo.incomingTextColor", Int(newValue)) }
++    }
++
++    // Ghost mode
++    public static var dontReadMessages: Bool {
++        get { return readFlag("ayo.dontRead") }
++        set { writeFlag("ayo.dontRead", newValue) }
++    }
++    public static var dontSendTyping: Bool {
++        get { return readFlag("ayo.dontTyping") }
++        set { writeFlag("ayo.dontTyping", newValue) }
++    }
++    public static var dontSendOnline: Bool {
++        get { return readFlag("ayo.dontOnline") }
++        set { writeFlag("ayo.dontOnline", newValue) }
++    }
++    // Restrictions
++    public static var bypassCopyProtection: Bool {
++        get { return readFlag("ayo.bypassCopyProtection", false) }
++        set { writeFlag("ayo.bypassCopyProtection", newValue) }
++    }
++    /// Also read directly from ObjC (UIKitRuntimeUtils) under the same key.
++    public static var allowScreenshots: Bool {
++        get { return readFlag("ayo.allowScreenshots", false) }
++        set { writeFlag("ayo.allowScreenshots", newValue) }
++    }
++    public static var dontNotifyScreenshots: Bool {
++        get { return readFlag("ayo.dontNotifyScreenshots", false) }
++        set { writeFlag("ayo.dontNotifyScreenshots", newValue) }
++    }
++
++    // Message history
++    public static var keepDeletedMessages: Bool {
++        get { return readFlag("ayo.keepDeletedMessages", false) }
++        set { writeFlag("ayo.keepDeletedMessages", newValue) }
++    }
++    public static var notifyDeletedEdited: Bool {
++        get { return readFlag("ayo.notifyDeletedEdited", false) }
++        set { writeFlag("ayo.notifyDeletedEdited", newValue) }
++    }
++    public static var keepEditHistory: Bool {
++        get { return readFlag("ayo.keepEditHistory", false) }
++        set { writeFlag("ayo.keepEditHistory", newValue) }
++    }
++
++    // Interface
++    public static var showSeconds: Bool {
++        get { return readFlag("ayo.showSeconds", false) }
++        set { writeFlag("ayo.showSeconds", newValue) }
++    }
++    public static var translucentDeleted: Bool {
++        get { return readFlag("ayo.translucentDeleted", true) }
++        set { writeFlag("ayo.translucentDeleted", newValue) }
++    }
++    public static var disableAds: Bool {
++        get { return readFlag("ayo.disableAds", false) }
++        set { writeFlag("ayo.disableAds", newValue) }
++    }
++    public static var sendSilentlyByDefault: Bool {
++        get { return readFlag("ayo.sendSilentlyByDefault", false) }
++        set { writeFlag("ayo.sendSilentlyByDefault", newValue) }
++    }
++    /// Lift client-side collection limits (pins, saved stickers/gifs, folders, …).
++    /// The server still enforces its own caps; extra entries live only on this device.
++    public static var removeAllLimits: Bool {
++        get { return readFlag("ayo.removeAllLimits", false) }
++        set { writeFlag("ayo.removeAllLimits", newValue) }
++    }
++
++    // Misc
++    public static var unlockFrameRate: Bool {
++        get { return readFlag("ayo.unlockFrameRate", true) }
++        set { writeFlag("ayo.unlockFrameRate", newValue) }
++    }
++    public static var unlimitedPins: Bool {
++        get { return readFlag("ayo.unlimitedPins", false) }
++        set { writeFlag("ayo.unlimitedPins", newValue) }
++    }
++    public static var transferLiveActivity: Bool {
++        get { return readFlag("ayo.transferLiveActivity", true) }
++        set { writeFlag("ayo.transferLiveActivity", newValue) }
++    }
++    public static var callLiveActivity: Bool {
++        get { return readFlag("ayo.callLiveActivity", true) }
++        set { writeFlag("ayo.callLiveActivity", newValue) }
++    }
++    public static var showUploadProgress: Bool {
++        get { return readFlag("ayo.showUploadProgress", true) }
++        set { writeFlag("ayo.showUploadProgress", newValue) }
++    }
++    public static var showChatListSettingsButton: Bool {
++        get { return readFlag("ayo.showChatListSettingsButton", true) }
++        set { writeFlag("ayo.showChatListSettingsButton", newValue) }
++    }
++
++    /// Master switch: turns all three on/off at once.
++    public static var ghostModeEnabled: Bool {
++        get { return dontReadMessages && dontSendTyping && dontSendOnline }
++        set {
++            dontReadMessages = newValue
++            dontSendTyping = newValue
++            dontSendOnline = newValue
++        }
++    }
++}
+diff --git a/submodules/TelegramCore/Sources/State/HistoryViewStateValidation.swift b/submodules/TelegramCore/Sources/State/HistoryViewStateValidation.swift
+index 436b47d..f7a4b26 100644
+--- a/submodules/TelegramCore/Sources/State/HistoryViewStateValidation.swift
++++ b/submodules/TelegramCore/Sources/State/HistoryViewStateValidation.swift
+@@ -1045,7 +1045,10 @@ private func validateBatch(postbox: Postbox, network: Network, transaction: Tran
+                                         return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: updatedTags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: currentMessage.media))
+                                     })
+                                 } else {
+-                                    _internal_deleteMessages(transaction: transaction, mediaBox: postbox.mediaBox, ids: [id])
++                                    let ayoIdsToDelete = AyuSettings.keepDeletedMessages ? ayoKeepDeletedMessages(transaction: transaction, account: accountPeerId, ids: [id]) : [id]
++                                    if !ayoIdsToDelete.isEmpty {
++                                        _internal_deleteMessages(transaction: transaction, mediaBox: postbox.mediaBox, ids: ayoIdsToDelete)
++                                    }
+                                     Logger.shared.log("HistoryValidation", "deleting message \(id) in \(id.peerId)")
+                                 }
+                             }
+@@ -1249,7 +1252,10 @@ private func validateReplyThreadBatch(postbox: Postbox, network: Network, transa
+                 
+                     for id in removedMessageIds {
+                         if !validMessageIds.contains(id) {
+-                            _internal_deleteMessages(transaction: transaction, mediaBox: postbox.mediaBox, ids: [id])
++                            let ayoIdsToDelete = AyuSettings.keepDeletedMessages ? ayoKeepDeletedMessages(transaction: transaction, account: accountPeerId, ids: [id]) : [id]
++                            if !ayoIdsToDelete.isEmpty {
++                                _internal_deleteMessages(transaction: transaction, mediaBox: postbox.mediaBox, ids: ayoIdsToDelete)
++                            }
+                             Logger.shared.log("HistoryValidation", "deleting thread message \(id) in \(id.peerId)")
+                         }
+                     }
+diff --git a/submodules/TelegramCore/Sources/State/ManagedAccountPresence.swift b/submodules/TelegramCore/Sources/State/ManagedAccountPresence.swift
+index 7256668..9edf97a 100644
+--- a/submodules/TelegramCore/Sources/State/ManagedAccountPresence.swift
++++ b/submodules/TelegramCore/Sources/State/ManagedAccountPresence.swift
+@@ -53,7 +53,7 @@ private final class AccountPresenceManagerImpl {
+             }, queue: self.queue)
+             self.onlineTimer = timer
+             timer.start()
+-            request = self.network.request(Api.functions.account.updateStatus(offline: .boolFalse))
++            request = self.network.request(Api.functions.account.updateStatus(offline: AyuSettings.dontSendOnline ? .boolTrue : .boolFalse))
+         } else {
+             self.onlineTimer?.invalidate()
+             self.onlineTimer = nil
+diff --git a/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift b/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift
+index e8e0887..35b137a 100644
+--- a/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift
++++ b/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift
+@@ -142,6 +142,9 @@ private func actionFromActivity(_ activity: PeerInputActivity?) -> Api.SendMessa
+ }
+ 
+ private func requestActivity(postbox: Postbox, network: Network, accountPeerId: PeerId, peerId: PeerId, threadId: Int64?, activity: PeerInputActivity?) -> Signal<Void, NoError> {
++    if AyuSettings.dontSendTyping {
++        return .complete()
++    }
+     return postbox.transaction { transaction -> Signal<Void, NoError> in
+         if let peer = transaction.getPeer(peerId) {
+             if peerId == accountPeerId {
+diff --git a/submodules/TelegramCore/Sources/State/Sync/StateReplay+Messages.swift b/submodules/TelegramCore/Sources/State/Sync/StateReplay+Messages.swift
+index 5244f7b..343783d 100644
+--- a/submodules/TelegramCore/Sources/State/Sync/StateReplay+Messages.swift
++++ b/submodules/TelegramCore/Sources/State/Sync/StateReplay+Messages.swift
+@@ -327,8 +327,17 @@ extension ReplayContext {
+     func applyDeleteMessagesWithGlobalIds(_ ids: [Int32]) {
+         // An id that names no stored message names no chat: the counters that could count it are forgotten.
+         let attributed = transaction.messageIdsForGlobalIds(ids).count
++        let toRemove: [Int32]
++        if AyuSettings.keepDeletedMessages {
++            let local = transaction.messageIdsForGlobalIds(ids)
++            let remaining = Set(ayoKeepDeletedMessages(transaction: transaction, account: accountPeerId, ids: local))
++            let retained = Set(local.filter { !remaining.contains($0) }.map { $0.id })
++            toRemove = ids.filter { !retained.contains($0) }
++        } else {
++            toRemove = ids
++        }
+         var resourceIds: [MediaResourceId] = []
+-        transaction.deleteMessagesWithGlobalIds(ids, forEachMedia: { media in
++        transaction.deleteMessagesWithGlobalIds(toRemove, forEachMedia: { media in
+             addMessageMediaResourceIdsToRemove(media: media, resourceIds: &resourceIds)
+         })
+         if !resourceIds.isEmpty {
+@@ -341,7 +350,8 @@ extension ReplayContext {
+     }
+     
+     func applyDeleteMessages(_ ids: [MessageId]) {
+-        _internal_deleteMessages(transaction: transaction, mediaBox: mediaBox, ids: ids, manualAddMessageThreadStatsDifference: { id, add, remove in
++        let idsToRemove = AyuSettings.keepDeletedMessages ? ayoKeepDeletedMessages(transaction: transaction, account: accountPeerId, ids: ids) : ids
++        _internal_deleteMessages(transaction: transaction, mediaBox: mediaBox, ids: idsToRemove, manualAddMessageThreadStatsDifference: { id, add, remove in
+             self.addMessageThreadStatsDifference(threadKey: id, remove: remove, addedMessagePeer: nil, addedMessageId: nil, isOutgoing: false)
+         })
+         deletedMessageIds.append(contentsOf: ids.map { .messageId($0) })
+@@ -363,6 +373,18 @@ extension ReplayContext {
+     func applyEditMessage(_ id: MessageId, _ message: StoreMessage) {
+         var generatedEvent: (reactionAuthor: Peer, reaction: MessageReaction.Reaction, message: Message, timestamp: Int32)?
+         transaction.updateMessage(id, update: { previousMessage in
++            if AyuSettings.keepEditHistory && previousMessage.text != message.text && !previousMessage.text.isEmpty {
++                // Ayo: remember the previous text together with the time it was written
++                var previousDate = previousMessage.timestamp
++                if let editedAttribute = previousMessage.attributes.first(where: { $0 is EditedMessageAttribute }) as? EditedMessageAttribute {
++                    previousDate = editedAttribute.date
++                }
++                AyuMessageHistory.shared.recordEdit(id, account: self.accountPeerId, previousText: previousMessage.text, date: previousDate)
++                if AyuSettings.notifyDeletedEdited && ayoShouldNotify(previousMessage) {
++                    let name = previousMessage.author?.debugDisplayTitle ?? ""
++                    ayoPostNotification(title: "✏️ \(name) изменил(а) сообщение", body: "Было: \(ayoPreviewText(previousMessage.text))\nСтало: \(ayoPreviewText(message.text))")
++                }
++            }
+             let peers: [PeerId:Peer] = previousMessage.peers.reduce([:], { current, value in
+                 var current = current
+                 current[value.0] = value.1
+diff --git a/submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift b/submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift
+index ab53700..2b8e06d 100644
+--- a/submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift
++++ b/submodules/TelegramCore/Sources/State/SynchronizePeerReadState.swift
+@@ -282,6 +282,10 @@ private func validatePeerReadState(network: Network, postbox: Postbox, stateMana
+ }
+ 
+ private func pushPeerReadState(network: Network, postbox: Postbox, stateManager: AccountStateManager, peerId: PeerId, readState: PeerReadState) -> Signal<PeerReadState, PeerReadStateValidationError> {
++    if AyuSettings.dontReadMessages {
++        // Ghost mode: keep the read state local, do not tell the server.
++        return .single(readState)
++    }
+     if peerId.namespace == Namespaces.Peer.SecretChat {
+         // Decide whether a request is needed before looking the peer up: inputSecretChat fails
+         // with .retry when the peer is not a TelegramSecretChat, which would respin an operation
+diff --git a/submodules/TelegramCore/Sources/State/UserLimitsConfiguration.swift b/submodules/TelegramCore/Sources/State/UserLimitsConfiguration.swift
+index 4aaa1a6..b635fa3 100644
+--- a/submodules/TelegramCore/Sources/State/UserLimitsConfiguration.swift
++++ b/submodules/TelegramCore/Sources/State/UserLimitsConfiguration.swift
+@@ -187,5 +187,19 @@ extension UserLimitsConfiguration {
+         self.maxBotsCreated = getValue("bots_create_limit", orElse: defaultValue.maxBotsCreated)
+         self.maxOwnedAITextStyles = getValue("aicompose_tone_saved_limit", orElse: defaultValue.maxBotsCreated)
+         self.maxMessageLength = getValue("message_length_limit", orElse: defaultValue.maxMessageLength)
++
++        // Ayo: lift client-side collection limits (server still enforces its own caps).
++        if AyuSettings.removeAllLimits {
++            let big: Int32 = 1_000_000
++            self.maxPinnedChatCount = max(self.maxPinnedChatCount, big)
++            self.maxPinnedSavedChatCount = max(self.maxPinnedSavedChatCount, big)
++            self.maxArchivedPinnedChatCount = max(self.maxArchivedPinnedChatCount, big)
++            self.maxChannelsCount = max(self.maxChannelsCount, big)
++            self.maxPublicLinksCount = max(self.maxPublicLinksCount, big)
++            self.maxSavedGifCount = max(self.maxSavedGifCount, big)
++            self.maxFavedStickerCount = max(self.maxFavedStickerCount, big)
++            self.maxFoldersCount = max(self.maxFoldersCount, big)
++            self.maxFolderChatsCount = max(self.maxFolderChatsCount, big)
++        }
+     }
+ }
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/AdMessages.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/AdMessages.swift
+index d5b37f2..c536a0b 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/AdMessages.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/AdMessages.swift
+@@ -280,6 +280,9 @@ public class AdMessagesHistoryContext {
+     public let messageId: EngineMessage.Id?
+     
+     public var state: Signal<(interPostInterval: Int32?, messages: [Message], startDelay: Int32?, betweenDelay: Int32?), NoError> {
++        if AyuSettings.disableAds {
++            return .single((interPostInterval: nil, messages: [], startDelay: nil, betweenDelay: nil))
++        }
+         return Signal { subscriber in
+             let disposable = MetaDisposable()
+             
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Peers/TogglePeerChatPinned.swift b/submodules/TelegramCore/Sources/TelegramEngine/Peers/TogglePeerChatPinned.swift
+index aa11e52..dd5bbb3 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Peers/TogglePeerChatPinned.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Peers/TogglePeerChatPinned.swift
+@@ -57,7 +57,7 @@ func _internal_toggleItemPinned(postbox: Postbox, accountPeerId: PeerId, locatio
+             }
+             
+             let count = sameKind.count + additionalCount
+-            if count > limitCount, itemIds.firstIndex(of: itemId) == nil {
++            if count > limitCount, !AyuSettings.unlimitedPins, itemIds.firstIndex(of: itemId) == nil {
+                 return .limitExceeded(count: sameKind.count, limit: limitCount)
+             } else {
+                 if let index = itemIds.firstIndex(of: itemId) {
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Peers/UpdateCachedPeerData.swift b/submodules/TelegramCore/Sources/TelegramEngine/Peers/UpdateCachedPeerData.swift
+index 9f54545..c5c3ebe 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Peers/UpdateCachedPeerData.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Peers/UpdateCachedPeerData.swift
+@@ -315,7 +315,7 @@ func _internal_fetchAndUpdateCachedPeerData(accountPeerId: PeerId, peerId rawPee
+                                         let botCanManageEmojiStatus = (userFullFlags2 & (1 << 10)) != 0
+                                         let displayGiftButton = (userFullFlags2 & (1 << 16)) != 0
+                                         let myCopyProtectionEnabled = (userFullFlags2 & (1 << 23)) != 0
+-                                        let copyProtectionEnabled = (userFullFlags2 & (1 << 24)) != 0
++                                        let copyProtectionEnabled = (userFullFlags2 & (1 << 24)) != 0 && !AyuSettings.bypassCopyProtection
+                                         let unofficialSecurityRisk = (userFullFlags2 & (1 << 26)) != 0
+                                     
+                                         var flags: CachedUserFlags = previous.flags
+diff --git a/submodules/TelegramCore/Sources/Utils/MessageUtils.swift b/submodules/TelegramCore/Sources/Utils/MessageUtils.swift
+index 01bec10..3247239 100644
+--- a/submodules/TelegramCore/Sources/Utils/MessageUtils.swift
++++ b/submodules/TelegramCore/Sources/Utils/MessageUtils.swift
+@@ -560,6 +560,9 @@ public extension Message {
+     }
+     
+     func isCopyProtected() -> Bool {
++        if AyuSettings.bypassCopyProtection {
++            return false
++        }
+         if self.flags.contains(.CopyProtected) {
+             return true
+         } else if let group = self.peers[self.id.peerId] as? TelegramGroup, group.flags.contains(.copyProtectionEnabled) {
+diff --git a/submodules/TelegramCore/Sources/Utils/PeerUtils.swift b/submodules/TelegramCore/Sources/Utils/PeerUtils.swift
+index ef64c4b..af724ab 100644
+--- a/submodules/TelegramCore/Sources/Utils/PeerUtils.swift
++++ b/submodules/TelegramCore/Sources/Utils/PeerUtils.swift
+@@ -270,6 +270,9 @@ public extension Peer {
+     }
+     
+     var isCopyProtectionEnabled: Bool {
++        if AyuSettings.bypassCopyProtection {
++            return false
++        }
+         switch self {
+         case let group as TelegramGroup:
+             return group.flags.contains(.copyProtectionEnabled)
+diff --git a/submodules/TelegramPresentationData/Sources/AyoAppearance.swift b/submodules/TelegramPresentationData/Sources/AyoAppearance.swift
+new file mode 100644
+index 0000000..6d9c93f
+--- /dev/null
++++ b/submodules/TelegramPresentationData/Sources/AyoAppearance.swift
+@@ -0,0 +1,56 @@
++import Foundation
++import UIKit
++import Display
++import TelegramCore
++
++/// Ayo: user overrides for message bubble and text colors (Ayo settings → Оформление).
++func ayoApplyAppearance(_ theme: PresentationTheme) -> PresentationTheme {
++    let outgoingColors = AyuSettings.outgoingBubbleColors
++    let incomingColors = AyuSettings.incomingBubbleColors
++    let outgoingTextColor = AyuSettings.outgoingTextColor
++    let incomingTextColor = AyuSettings.incomingTextColor
++    if outgoingColors.isEmpty && incomingColors.isEmpty && outgoingTextColor == 0 && incomingTextColor == 0 {
++        return theme
++    }
++
++    let message = theme.chat.message.withUpdated(
++        incoming: ayoApplyBubbleColors(theme.chat.message.incoming, colors: incomingColors, textColor: incomingTextColor),
++        outgoing: ayoApplyBubbleColors(theme.chat.message.outgoing, colors: outgoingColors, textColor: outgoingTextColor)
++    )
++    return theme.withUpdated(chat: theme.chat.withUpdated(message: message))
++}
++
++private func ayoApplyBubbleColors(_ parted: PresentationThemePartedColors, colors: [UInt32], textColor: UInt32) -> PresentationThemePartedColors {
++    var result = parted
++    if !colors.isEmpty {
++        let fill = colors.map { UIColor(rgb: $0) }
++        let highlightedFill = fill[0].withMultipliedBrightnessBy(0.85)
++        let withWallpaper = parted.bubble.withWallpaper.withUpdated(fill: fill, highlightedFill: highlightedFill, stroke: .clear)
++        let withoutWallpaper = parted.bubble.withoutWallpaper.withUpdated(fill: fill, highlightedFill: highlightedFill, stroke: .clear)
++        result = result.withUpdated(bubble: parted.bubble.withUpdated(withWallpaper: withWallpaper, withoutWallpaper: withoutWallpaper))
++    }
++
++    var primaryTextColor: UIColor?
++    if textColor != 0 {
++        primaryTextColor = UIColor(rgb: textColor)
++    } else if !colors.isEmpty {
++        primaryTextColor = ayoContrastingTextColor(colors)
++    }
++    if let primaryTextColor {
++        let secondaryTextColor = primaryTextColor.withAlphaComponent(0.6)
++        result = result.withUpdated(primaryTextColor: primaryTextColor, secondaryTextColor: secondaryTextColor, fileTitleColor: primaryTextColor, fileDescriptionColor: secondaryTextColor, fileDurationColor: secondaryTextColor)
++    }
++    return result
++}
++
++private func ayoContrastingTextColor(_ colors: [UInt32]) -> UIColor {
++    var luminance: CGFloat = 0.0
++    for color in colors {
++        let r = CGFloat((color >> 16) & 0xff) / 255.0
++        let g = CGFloat((color >> 8) & 0xff) / 255.0
++        let b = CGFloat(color & 0xff) / 255.0
++        luminance += 0.299 * r + 0.587 * g + 0.114 * b
++    }
++    luminance /= CGFloat(colors.count)
++    return luminance > 0.62 ? UIColor.black : UIColor.white
++}
+diff --git a/submodules/TelegramPresentationData/Sources/ChatMessageBubbleImages.swift b/submodules/TelegramPresentationData/Sources/ChatMessageBubbleImages.swift
+index 77fbbdd..4dc2d86 100644
+--- a/submodules/TelegramPresentationData/Sources/ChatMessageBubbleImages.swift
++++ b/submodules/TelegramPresentationData/Sources/ChatMessageBubbleImages.swift
+@@ -84,7 +84,25 @@ public func messageBubbleImage(maxCornerRadius: CGFloat, minCornerRadius: CGFloa
+     return messageBubbleImage(maxCornerRadius: maxCornerRadius, minCornerRadius: minCornerRadius, incoming: incoming, fillColor: fillColor, strokeColor: strokeColor, neighbors: neighbors, shadow: bubbleColors.bubble.withWallpaper.shadow, wallpaper: wallpaper, knockout: knockoutValue, mask: mask, extendedEdges: extendedEdges, onlyOutline: onlyOutline, onlyShadow: onlyShadow, alwaysFillColor: alwaysFillColor, tail: tail)
+ }
+ 
++// Ayo: bubble shape (Ayo settings → Оформление): 0 = default, 1 = no tail,
++// 2 = equal corners (no tail), 3 = rectangular (no tail).
++private func ayoBubbleShape(maxCornerRadius: CGFloat, minCornerRadius: CGFloat) -> (max: CGFloat, min: CGFloat, noTail: Bool) {
++    switch AyuSettings.bubbleShape {
++    case 1:
++        return (maxCornerRadius, minCornerRadius, true)
++    case 2:
++        return (maxCornerRadius, maxCornerRadius, true)
++    case 3:
++        return (4.0, 4.0, true)
++    default:
++        return (maxCornerRadius, minCornerRadius, false)
++    }
++}
++
+ public func messageBubbleArguments(maxCornerRadius: CGFloat, minCornerRadius: CGFloat, incoming: Bool, neighbors: MessageBubbleImageNeighbors) -> (topLeftRadius: CGFloat, topRightRadius: CGFloat, bottomLeftRadius: CGFloat, bottomRightRadius: CGFloat, drawTail: Bool) {
++    let ayoShape = ayoBubbleShape(maxCornerRadius: maxCornerRadius, minCornerRadius: minCornerRadius)
++    let maxCornerRadius = ayoShape.max
++    let minCornerRadius = ayoShape.min
+     var topLeftRadius: CGFloat
+     var topRightRadius: CGFloat
+     var bottomLeftRadius: CGFloat
+@@ -140,10 +158,14 @@ public func messageBubbleArguments(maxCornerRadius: CGFloat, minCornerRadius: CG
+         bottomLeftRadius = tmp
+     }
+     
++    if ayoShape.noTail { drawTail = false }
+     return (topLeftRadius, topRightRadius, bottomLeftRadius, bottomRightRadius, drawTail)
+ }
+ 
+ public func messageBubbleImage(maxCornerRadius: CGFloat, minCornerRadius: CGFloat, incoming: Bool, fillColor: UIColor, strokeColor: UIColor, neighbors: MessageBubbleImageNeighbors, shadow: PresentationThemeBubbleShadow?, wallpaper: TelegramWallpaper, knockout knockoutValue: Bool, mask: Bool = false, extendedEdges: Bool = false, onlyOutline: Bool = false, onlyShadow: Bool = false, alwaysFillColor: Bool = false, tail: Bool = true) -> UIImage {
++    let ayoShape = ayoBubbleShape(maxCornerRadius: maxCornerRadius, minCornerRadius: minCornerRadius)
++    let maxCornerRadius = ayoShape.max
++    let minCornerRadius = ayoShape.min
+     let topLeftRadius: CGFloat
+     let topRightRadius: CGFloat
+     let bottomLeftRadius: CGFloat
+@@ -193,6 +215,10 @@ public func messageBubbleImage(maxCornerRadius: CGFloat, minCornerRadius: CGFloa
+         drawTail = false
+     }
+     
++    if ayoShape.noTail {
++        drawTail = false
++    }
++    
+     let fixedMainDiameter: CGFloat = 33.0
+     let innerSize = CGSize(width: fixedMainDiameter + 6.0, height: fixedMainDiameter)
+     let strokeInset: CGFloat = 1.0
+diff --git a/submodules/TelegramPresentationData/Sources/MakePresentationTheme.swift b/submodules/TelegramPresentationData/Sources/MakePresentationTheme.swift
+index 6ee9fac..298c14d 100644
+--- a/submodules/TelegramPresentationData/Sources/MakePresentationTheme.swift
++++ b/submodules/TelegramPresentationData/Sources/MakePresentationTheme.swift
+@@ -48,21 +48,23 @@ public func makeDefaultPresentationTheme(reference: PresentationBuiltinThemeRefe
+         case .neutralNight:
+             theme = makeDefaultNeutralPresentationTheme(dark: true, extendingThemeReference: extendingThemeReference, serviceBackgroundColor: serviceBackgroundColor, preview: preview)
+     }
+-    return theme
++    return ayoApplyAppearance(theme)
+ }
+ 
+ public func customizePresentationTheme(_ theme: PresentationTheme, editing: Bool, title: String? = nil, accentColor: UIColor?, outgoingAccentColor: UIColor?, backgroundColors: [UInt32], bubbleColors: [UInt32], animateBubbleColors: Bool?, wallpaper: TelegramWallpaper? = nil, baseColor: PresentationThemeBaseColor? = nil) -> PresentationTheme {
+     if accentColor == nil && bubbleColors.isEmpty && backgroundColors.isEmpty && wallpaper == nil {
+-        return theme
++        return ayoApplyAppearance(theme)
+     }
++    let result: PresentationTheme
+     switch theme.referenceTheme {
+         case .day, .dayClassic, .neutral:
+-            return customizeDefaultDayTheme(theme: theme, editing: editing, title: title, accentColor: accentColor, outgoingAccentColor: outgoingAccentColor, backgroundColors: backgroundColors, bubbleColors: bubbleColors, animateBubbleColors: animateBubbleColors ?? false, wallpaper: wallpaper, serviceBackgroundColor: nil)
++            result = customizeDefaultDayTheme(theme: theme, editing: editing, title: title, accentColor: accentColor, outgoingAccentColor: outgoingAccentColor, backgroundColors: backgroundColors, bubbleColors: bubbleColors, animateBubbleColors: animateBubbleColors ?? false, wallpaper: wallpaper, serviceBackgroundColor: nil)
+         case .night, .neutralNight:
+-            return customizeDefaultDarkPresentationTheme(theme: theme, editing: editing, title: title, accentColor: accentColor, backgroundColors: backgroundColors, bubbleColors: bubbleColors, animateBubbleColors: animateBubbleColors ?? false, wallpaper: wallpaper, baseColor: baseColor)
++            result = customizeDefaultDarkPresentationTheme(theme: theme, editing: editing, title: title, accentColor: accentColor, backgroundColors: backgroundColors, bubbleColors: bubbleColors, animateBubbleColors: animateBubbleColors ?? false, wallpaper: wallpaper, baseColor: baseColor)
+         case .nightAccent:
+-            return customizeDefaultDarkTintedPresentationTheme(theme: theme, editing: editing, title: title, accentColor: accentColor, backgroundColors: backgroundColors, bubbleColors: bubbleColors, animateBubbleColors: animateBubbleColors ?? false, wallpaper: wallpaper, baseColor: baseColor)
++            result = customizeDefaultDarkTintedPresentationTheme(theme: theme, editing: editing, title: title, accentColor: accentColor, backgroundColors: backgroundColors, bubbleColors: bubbleColors, animateBubbleColors: animateBubbleColors ?? false, wallpaper: wallpaper, baseColor: baseColor)
+     }
++    return ayoApplyAppearance(result)
+ }
+ 
+ public func makePresentationTheme(settings: TelegramThemeSettings, title: String? = nil, serviceBackgroundColor: UIColor? = nil) -> PresentationTheme? {
+@@ -168,7 +170,7 @@ public func makePresentationTheme(mediaBox: MediaBox, themeReference: Presentati
+                 return nil
+             }
+     }
+-    return theme
++    return ayoApplyAppearance(theme)
+ }
+ 
+ /// Where the chat's look rule (`resolveChatLook`, `ChatLook.swift`) loads themes' files from: the account manager's
+diff --git a/submodules/TelegramPresentationData/Sources/Resources/PresentationResourcesSettings.swift b/submodules/TelegramPresentationData/Sources/Resources/PresentationResourcesSettings.swift
+index fb94ff0..7752107 100644
+--- a/submodules/TelegramPresentationData/Sources/Resources/PresentationResourcesSettings.swift
++++ b/submodules/TelegramPresentationData/Sources/Resources/PresentationResourcesSettings.swift
+@@ -130,6 +130,7 @@ public struct PresentationResourcesSettings {
+     public static let appearance = renderSettingsIcon(name: "Item List/Icons/Appearance", backgroundColors: [colorLightBlue])
+     public static let language = renderSettingsIcon(name: "Item List/Icons/Language", backgroundColors: [colorPurple])
+     public static let powerSaving = renderSettingsIcon(name: "Item List/Icons/PowerSaving", backgroundColors: [colorOrange])
++    public static let ayoSettings = renderSettingsIcon(name: "Item List/Icons/AyoGhost", backgroundColors: [UIColor(rgb: 0xA974FF), UIColor(rgb: 0x6A3BE0)])
+     public static let business = renderSettingsIcon(name: "Item List/Icons/Business", backgroundColors: [UIColor(rgb: 0xA95CE3), UIColor(rgb: 0xF16B80)])
+     public static let myProfile = renderSettingsIcon(name: "Item List/Icons/Profile", backgroundColors: [colorRed])
+     
+diff --git a/submodules/TelegramUI/BUILD b/submodules/TelegramUI/BUILD
+index ed6f440..e467adb 100644
+--- a/submodules/TelegramUI/BUILD
++++ b/submodules/TelegramUI/BUILD
+@@ -101,6 +101,7 @@ swift_library(
+         "//submodules/RMIntro:RMIntro",
+         "//submodules/GZip:GZip",
+         "//submodules/TelegramCallsUI:TelegramCallsUI",
++        "//submodules/AyoCallActivity:AyoCallActivity",
+         "//submodules/TelegramUIPreferences:TelegramUIPreferences",
+         "//submodules/MediaPlayer:UniversalMediaPlayer",
+         "//submodules/AudioFeatureExtraction",
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift
+index 6013f52..00a1d78 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift
+@@ -4468,6 +4468,12 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+         strongSelf.contentContainersWrapperNode.frame = CGRect(origin: CGPoint(), size: layout.contentSize)
+         
+         strongSelf.appliedItem = item
++        // Ayo: translucent bubbles for messages deleted by the other side
++        if AyuSettings.translucentDeleted {
++            strongSelf.mainContextSourceNode.contentNode.alpha = AyuMessageHistory.shared.isDeleted(item.content.firstMessage.id, account: item.context.account.peerId) ? 0.5 : 1.0
++        } else {
++            strongSelf.mainContextSourceNode.contentNode.alpha = 1.0
++        }
+         strongSelf.appliedForwardInfo = ChatMessageAppliedForwardInfo(messageId: item.content.firstMessage.id, source: forwardSource, authorSignature: forwardAuthorSignature)
+         strongSelf.updateAccessibilityData(accessibilityData)
+         strongSelf.disablesComments = disablesComments
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift b/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
+index bf71cb2..a22258e 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
+@@ -163,7 +163,7 @@ public func stringForMessageTimestampStatus(
+         timestamp = orignalDate
+     }
+     
+-    var dateText = stringForMessageTimestamp(timestamp: timestamp, dateTimeFormat: dateTimeFormat)
++    var dateText = stringForMessageTimestamp(timestamp: timestamp, dateTimeFormat: dateTimeFormat, withSeconds: AyuSettings.showSeconds)
+     if timestamp == scheduleWhenOnlineTimestamp {
+         dateText = "         "
+     }
+@@ -258,5 +258,10 @@ public func stringForMessageTimestampStatus(
+         }
+     }
+     
++    // Ayo: mark messages that were deleted by the other side
++    if AyuMessageHistory.shared.isDeleted(message.id, account: context.account.peerId) {
++        dateText = "🗑 \(dateText)"
++    }
++    
+     return dateText
+ }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveFileNode/Sources/ChatMessageInteractiveFileNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveFileNode/Sources/ChatMessageInteractiveFileNode.swift
+index 8790724..77b906a 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveFileNode/Sources/ChatMessageInteractiveFileNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveFileNode/Sources/ChatMessageInteractiveFileNode.swift
+@@ -1846,7 +1846,12 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
+                             let progress = max(0.0, min(1.0, progress))
+                             let compactString = dataSizeString(Int(Float(size) * progress), forceDecimal: true, formatting: DataSizeStringFormatting(chatPresentationData: presentationData))
+                             let descriptionFont = Font.with(size: floor(presentationData.fontSize.baseDisplaySize * 13.0 / 17.0), design: .regular, weight: .regular, traits: [.monospacedNumbers])
+-                            downloadingStrings = ("\(compactString) / \(dataSizeString(size, forceDecimal: true, formatting: DataSizeStringFormatting(chatPresentationData: presentationData)))", compactString, descriptionFont)
++                            var expandedString = "\(compactString) / \(dataSizeString(size, forceDecimal: true, formatting: DataSizeStringFormatting(chatPresentationData: presentationData)))"
++                            // Ayo: upload percentage while sending
++                            if isSending && AyuSettings.showUploadProgress {
++                                expandedString += " · \(Int(progress * 100.0))%"
++                            }
++                            downloadingStrings = (expandedString, compactString, descriptionFont)
+                         }
+                     default:
+                         break
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveMediaNode/Sources/ChatMessageInteractiveMediaNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveMediaNode/Sources/ChatMessageInteractiveMediaNode.swift
+index 48c8b52..19fe44e 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveMediaNode/Sources/ChatMessageInteractiveMediaNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveMediaNode/Sources/ChatMessageInteractiveMediaNode.swift
+@@ -3058,6 +3058,11 @@ public final class ChatMessageInteractiveMediaNode: ASDisplayNode, GalleryItemTr
+                     }
+             }
+         }
++        // Ayo: upload percentage for outgoing media that is still being sent
++        if AyuSettings.showUploadProgress, message.flags.contains(.Unsent), !message.flags.contains(.Failed), let currentFetchStatus = self.fetchStatus, case let .Fetching(_, uploadProgress) = currentFetchStatus, uploadProgress.isFinite, uploadProgress < 1.0 {
++            badgeContent = .text(inset: 0.0, backgroundColor: messageTheme.mediaDateAndStatusFillColor, foregroundColor: messageTheme.mediaDateAndStatusTextColor, text: NSAttributedString(string: "\(Int(uploadProgress * 100.0))%"), iconName: nil)
++        }
++        
+         if isPreview, let file = self.media?._asMedia() as? TelegramMediaFile {
+             if let duration = file.duration, !file.isVideoSticker {
+                 let durationString = file.isAnimated ? gifTitle : stringForDuration(Int32(duration), position: nil)
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
+index 939eafa..423c3ae 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
+@@ -196,6 +196,7 @@ enum PeerInfoSettingsSection {
+     case emojiStatus
+     case profileColor
+     case powerSaving
++    case ayoSettings
+     case businessSetup
+     case profile
+     case premiumManagement
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenSettingsActions.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenSettingsActions.swift
+index fc2a50f..3594509 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenSettingsActions.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenSettingsActions.swift
+@@ -230,15 +230,15 @@ extension PeerInfoScreenNode {
+                 guard let strongSelf = self else {
+                     return
+                 }
+-                var maximumAvailableAccounts: Int = 3
++                var maximumAvailableAccounts: Int = 1000
+                 if accountAndPeer?.1.isPremium == true && !strongSelf.context.account.testingEnvironment {
+-                    maximumAvailableAccounts = 4
++                    maximumAvailableAccounts = 1000
+                 }
+                 var count: Int = 1
+                 for (accountContext, peer, _) in accountsAndPeers {
+                     if !accountContext.account.testingEnvironment {
+                         if peer.isPremium {
+-                            maximumAvailableAccounts = 4
++                            maximumAvailableAccounts = 1000
+                         }
+                         count += 1
+                     }
+@@ -284,6 +284,8 @@ extension PeerInfoScreenNode {
+             self.interaction.editingOpenNameColorSetup()
+         case .powerSaving:
+             push(energySavingSettingsScreen(context: self.context))
++        case .ayoSettings:
++            push(ayoSettingsController(context: self.context))
+         case .businessSetup:
+             guard let controller = self.controller, !controller.presentAccountFrozenInfoIfNeeded() else {
+                 return
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
+index db6637d..620760f 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
+@@ -284,6 +284,10 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
+         interaction.openSettings(.powerSaving)
+     }))
+     
++    items[.advanced]!.append(PeerInfoScreenDisclosureItem(id: 7, text: "Настройки AyGraam", icon: PresentationResourcesSettings.ayoSettings, action: {
++        interaction.openSettings(.ayoSettings)
++    }))
++    
+     let languageName = presentationData.strings.primaryComponent.localizedName
+     items[.advanced]!.append(PeerInfoScreenDisclosureItem(id: 4, label: .text(languageName.isEmpty ? presentationData.strings.Localization_LanguageName : languageName), text: presentationData.strings.Settings_AppLanguage, icon: PresentationResourcesSettings.language, action: {
+         interaction.openSettings(.language)
+diff --git a/submodules/TelegramUI/Components/Resources/FetchVideoMediaResource/Sources/FetchVideoMediaResource.swift b/submodules/TelegramUI/Components/Resources/FetchVideoMediaResource/Sources/FetchVideoMediaResource.swift
+index dacb998..5429b9f 100644
+--- a/submodules/TelegramUI/Components/Resources/FetchVideoMediaResource/Sources/FetchVideoMediaResource.swift
++++ b/submodules/TelegramUI/Components/Resources/FetchVideoMediaResource/Sources/FetchVideoMediaResource.swift
+@@ -10,6 +10,18 @@ import LocalMediaResources
+ import LegacyMediaPickerUI
+ import MediaEditor
+ import Photos
++import AVFoundation
++
++// Ayo: keep the source frame rate (up to 60) instead of always re-encoding at 30 fps
++private func ayoExportFrameRate(_ asset: AVAsset?) -> Float {
++    guard AyuSettings.unlockFrameRate, let asset, let track = asset.tracks(withMediaType: .video).first else {
++        return 30.0
++    }
++    if track.nominalFrameRate > 30.0 {
++        return min(track.nominalFrameRate, 60.0)
++    }
++    return 30.0
++}
+ 
+ private final class AVURLAssetCopyItem: MediaResourceDataFetchCopyLocalItem {
+     private let url: URL
+@@ -401,7 +413,7 @@ public func fetchVideoLibraryMediaResource(postbox: Postbox, resource: VideoLibr
+                     let updatedSize = Atomic<Int64>(value: 0)
+                     if let mediaEditorValues {
+                         let duration: Double = avAsset.duration.seconds
+-                        var configuration = recommendedVideoExportConfiguration(values: mediaEditorValues, duration: duration, frameRate: 30.0)
++                        var configuration = recommendedVideoExportConfiguration(values: mediaEditorValues, duration: duration, frameRate: ayoExportFrameRate(avAsset))
+                         configuration.useStreamingWriter = isStory ? useStreamingStoryVideoWriter : useStreamingChatVideoWriter
+                         let videoExport = MediaEditorVideoExport(postbox: postbox, subject: .video(asset: avAsset, isStory: isStory), configuration: configuration, outputPath: tempFile.path)
+                         let streamingHeaderEnd = Atomic<Int64>(value: 0)
+@@ -601,7 +613,7 @@ public func fetchLocalFileVideoMediaResource(postbox: Postbox, resource: LocalFi
+                 return EmptyDisposable
+             }
+             
+-            var configuration = recommendedVideoExportConfiguration(values: mediaEditorValues, duration: duration, frameRate: 30.0)
++            var configuration = recommendedVideoExportConfiguration(values: mediaEditorValues, duration: duration, frameRate: isImage ? 30.0 : ayoExportFrameRate(avAsset))
+             configuration.useStreamingWriter = isStory ? useStreamingStoryVideoWriter : useStreamingChatVideoWriter
+             let videoExport = MediaEditorVideoExport(postbox: postbox, subject: subject, configuration: configuration, outputPath: tempFile.path)
+             let streamingHeaderEnd = Atomic<Int64>(value: 0)
+diff --git a/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryItemSetContainerComponent.swift b/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryItemSetContainerComponent.swift
+index 55e255d..1dfbefa 100644
+--- a/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryItemSetContainerComponent.swift
++++ b/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryItemSetContainerComponent.swift
+@@ -506,6 +506,7 @@ public final class StoryItemSetContainerComponent: Component {
+         let moreButton = ComponentView<Empty>()
+         var currentSoundButtonState: Bool?
+         let soundButton = ComponentView<Empty>()
++        let ayoStealthButton = ComponentView<Empty>()
+         var privacyIcon: ComponentView<Empty>?
+         var pictureInPictureIcon: ComponentView<Empty>?
+         
+@@ -4320,7 +4321,40 @@ public final class StoryItemSetContainerComponent: Component {
+                 }
+                 self.currentSoundButtonState = soundButtonState
+             }
+-            
++
++            // Ayo: stealth mode toggle button, placed to the left of the sound button. Red while
++            // stealth is active; a tap activates it directly (no premium gate, no confirmation sheet).
++            if !component.isEmbeddedInCamera && component.slice.effectivePeer.id != component.context.account.peerId {
++                let ayoStealthActive = component.stealthModeTimeout != nil
++                let ayoStealthButtonSize = self.ayoStealthButton.update(
++                    transition: transition,
++                    component: AnyComponent(PlainButtonComponent(
++                        content: AnyComponent(BundleIconComponent(
++                            name: "Chat/Context Menu/Eye",
++                            tintColor: ayoStealthActive ? UIColor(rgb: 0xff3b30) : .white
++                        )),
++                        effectAlignment: .center,
++                        minSize: CGSize(width: 33.0, height: 64.0),
++                        action: { [weak self] in
++                            guard let self else {
++                                return
++                            }
++                            self.sendMessageContext.ayoActivateStealthMode(view: self)
++                        }
++                    )),
++                    environment: {},
++                    containerSize: CGSize(width: 33.0, height: 64.0)
++                )
++                if let ayoStealthButtonView = self.ayoStealthButton.view {
++                    if ayoStealthButtonView.superview == nil {
++                        self.controlsClippingView.addSubview(ayoStealthButtonView)
++                    }
++                    transition.setFrame(view: ayoStealthButtonView, frame: CGRect(origin: CGPoint(x: headerRightOffset - ayoStealthButtonSize.width, y: 2.0), size: ayoStealthButtonSize))
++                    transition.setAlpha(view: ayoStealthButtonView, alpha: (component.hideUI || self.isEditingStory) ? 0.0 : 1.0)
++                    headerRightOffset -= ayoStealthButtonSize.width + 13.0
++                }
++            }
++
+             if isVideo && !isSilentVideo && component.isAudioMuted && (isFirstItem || itemChanged) {
+                 if isFirstItem {
+                     Queue.mainQueue().after(0.4) {
+diff --git a/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryItemSetContainerViewSendMessage.swift b/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryItemSetContainerViewSendMessage.swift
+index 67ff0d7..adb630e 100644
+--- a/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryItemSetContainerViewSendMessage.swift
++++ b/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryItemSetContainerViewSendMessage.swift
+@@ -3838,6 +3838,80 @@ final class StoryItemSetContainerSendMessage: @unchecked(Sendable) {
+         })
+     }
+ 
++    // Ayo: activate stealth mode directly from the dedicated viewer button, bypassing the premium
++    // gate and the confirmation sheet. Still respects the server state (shows the remaining time if
++    // already active). Hides the past 5 minutes of views and the next 25.
++    func ayoActivateStealthMode(view: StoryItemSetContainerComponent.View) {
++        guard let component = view.component else {
++            return
++        }
++
++        let _ = (component.context.engine.data.get(
++            TelegramEngine.EngineData.Item.Configuration.StoryConfigurationState(),
++            TelegramEngine.EngineData.Item.Configuration.App()
++        )
++        |> deliverOnMainQueue).start(next: { [weak self, weak view] config, appConfig in
++            guard let self, let view, let component = view.component, let controller = component.controller() else {
++                return
++            }
++
++            let timestamp = Int32(Date().timeIntervalSince1970)
++            if let activeUntilTimestamp = config.stealthModeState.actualizedNow().activeUntilTimestamp, activeUntilTimestamp > timestamp {
++                let remainingActiveSeconds = activeUntilTimestamp - timestamp
++                let presentationData = component.context.sharedContext.currentPresentationData.with { $0 }.withUpdated(theme: defaultDarkPresentationTheme)
++                let text = component.strings.Story_ToastStealthModeActiveText(timeIntervalString(strings: presentationData.strings, value: remainingActiveSeconds)).string
++                let tooltipScreen = UndoOverlayController(
++                    presentationData: presentationData,
++                    content: .actionSucceeded(title: component.strings.Story_ToastStealthModeActiveTitle, text: text, cancel: "", destructive: false),
++                    elevatedLayout: false,
++                    animateInAsReplacement: false,
++                    action: { _ in
++                        return false
++                    }
++                )
++                self.tooltipScreen?.dismiss(animated: true)
++                self.tooltipScreen = tooltipScreen
++                controller.present(tooltipScreen, in: .current)
++                view.updateIsProgressPaused()
++                return
++            }
++
++            let pastPeriod: Int32
++            let futurePeriod: Int32
++            if let data = appConfig.data, let futurePeriodF = data["stories_stealth_future_period"] as? Double, let pastPeriodF = data["stories_stealth_past_period"] as? Double {
++                futurePeriod = Int32(futurePeriodF)
++                pastPeriod = Int32(pastPeriodF)
++            } else {
++                pastPeriod = 5 * 60
++                futurePeriod = 25 * 60
++            }
++
++            let _ = (component.context.engine.messages.enableStoryStealthMode()
++            |> deliverOnMainQueue).start(completed: { [weak self, weak view] in
++                guard let self, let view, let component = view.component, let controller = component.controller() else {
++                    return
++                }
++
++                let presentationData = component.context.sharedContext.currentPresentationData.with { $0 }.withUpdated(theme: defaultDarkPresentationTheme)
++                let text = component.strings.Story_ToastStealthModeActivatedText(timeIntervalString(strings: presentationData.strings, value: pastPeriod), timeIntervalString(strings: presentationData.strings, value: futurePeriod)).string
++                let tooltipScreen = UndoOverlayController(
++                    presentationData: presentationData,
++                    content: .actionSucceeded(title: component.strings.Story_ToastStealthModeActivatedTitle, text: text, cancel: "", destructive: false),
++                    elevatedLayout: false,
++                    animateInAsReplacement: false,
++                    action: { _ in
++                        return false
++                    }
++                )
++                self.tooltipScreen?.dismiss(animated: true)
++                self.tooltipScreen = tooltipScreen
++                controller.present(tooltipScreen, in: .current)
++                view.updateIsProgressPaused()
++                HapticFeedback().success()
++            })
++        })
++    }
++
+     func presentStealthModeUpgrade(view: StoryItemSetContainerComponent.View, action: @escaping () -> Void) {
+         guard let component = view.component else {
+             return
+diff --git a/submodules/TelegramUI/Sources/AccountContext.swift b/submodules/TelegramUI/Sources/AccountContext.swift
+index fcb2d3a..6c1181d 100644
+--- a/submodules/TelegramUI/Sources/AccountContext.swift
++++ b/submodules/TelegramUI/Sources/AccountContext.swift
+@@ -1,4 +1,5 @@
+ import PasscodeCore
++import ChatListUI
+ import PasscodeUI
+ import LocalAuthentication
+ import Foundation
+@@ -125,7 +126,27 @@ private func messageWidgetSwitches(_ data: JSON?) -> MessageWidgetAppConfigurati
+     return MessageWidgetAppConfiguration.Switches(lookup: { data?[$0] })
+ }
+ 
++private func ayoScheduleAutoCacheCleanup(engine: TelegramEngine, accountId: AccountRecordId) {
++    let interval = AyuSettings.autoCacheCleanInterval
++    if interval == 0 {
++        return
++    }
++    let key = "ayo.lastCacheClean.\(accountId.int64)"
++    let now = Int(Date().timeIntervalSince1970)
++    let last = UserDefaults.standard.integer(forKey: key)
++    if interval > 0 && now - last < interval {
++        return
++    }
++    Queue.mainQueue().after(15.0, {
++        UserDefaults.standard.set(now, forKey: key)
++        // Stickers and avatars are kept so the UI does not flicker while they reload.
++        let _ = engine.resources.clearStorage(peerId: nil, categories: [.photos, .videos, .files, .music, .misc, .stories], includeMessages: [], excludeMessages: []).startStandalone()
++    })
++}
++
+ public final class AccountContextImpl: AccountContext {
++    private var aygraamDownloadDisposable: Disposable?
++    private let aygraamDownloadActivity = AyGraamTransferProgress(uploading: false)
+     /// This context's entry in the process-wide widget switches (`MessageWidgetAppConfiguration`).
+     private let messageWidgetSwitchesOwner = AnyHashable(UUID())
+ 
+@@ -733,9 +754,23 @@ public final class AccountContextImpl: AccountContext {
+                 return try await requestPasscodeAuthentication(context: self, scope: .resource(namespace: request.namespace), lifetime: request.lifetime, biometricReason: self.sharedContext.currentPresentationData.with { $0 }.strings.Wallet_AuthenticationReason, authenticateBiometrics: authenticateBiometrics)
+             }
+         }
++        
++        // Ayo: optional automatic media cache cleanup
++        if sharedContext.applicationBindings.isMainApp && !temp {
++            ayoScheduleAutoCacheCleanup(engine: self.engine, accountId: account.id)
++            self.aygraamDownloadDisposable = (aygraamDownloadsState(context: self, includeSmallLists: true)
++            |> deliverOnMainQueue).start(next: { [weak self] state in
++                if case let .downloading(progress) = state {
++                    self?.aygraamDownloadActivity.update(progress)
++                } else {
++                    self?.aygraamDownloadActivity.update(nil)
++                }
++            })
++        }
+     }
+ 
+     deinit {
++        self.aygraamDownloadDisposable?.dispose()
+         MessageWidgetAppConfiguration.set(nil, owner: self.messageWidgetSwitchesOwner)
+         if self.walletContext != nil {
+             self.account.walletTransferTasksRunning.set(.single(false))
+diff --git a/submodules/TelegramUI/Sources/AppDelegate.swift b/submodules/TelegramUI/Sources/AppDelegate.swift
+index 6444271..07aed27 100644
+--- a/submodules/TelegramUI/Sources/AppDelegate.swift
++++ b/submodules/TelegramUI/Sources/AppDelegate.swift
+@@ -3469,6 +3469,12 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+     
+     @available(iOS 10.0, *)
+     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
++        // Ayo: local notifications about deleted/edited messages are shown in foreground too.
++        // .banner + .list replace .alert, which was deprecated in iOS 14 (Display builds -warnings-as-errors).
++        if notification.request.content.userInfo["ayo"] != nil {
++            completionHandler([.banner, .list, .sound])
++            return
++        }
+         if notification.request.content.userInfo[CallUnlockVideoNotificationState.userInfoKey] != nil {
+             completionHandler([])
+             return
+diff --git a/submodules/TelegramUI/Sources/AyGraamTransferProgress.swift b/submodules/TelegramUI/Sources/AyGraamTransferProgress.swift
+new file mode 100644
+index 0000000..448bff0
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/AyGraamTransferProgress.swift
+@@ -0,0 +1,62 @@
++import Foundation
++import TelegramCore
++#if canImport(ActivityKit)
++import ActivityKit
++import AyoCallActivity
++#endif
++
++// All transfer signals arrive on the main queue. Never put file or chat names on the lock screen.
++final class AyGraamTransferProgress {
++    private let uploading: Bool
++    private var activity: Any?
++    private var previous = -1
++    private var lastUpdate: TimeInterval = 0
++    private var observer: NSObjectProtocol?
++    private var latest: Double?
++
++    init(uploading: Bool) {
++        self.uploading = uploading
++        self.observer = NotificationCenter.default.addObserver(forName: Notification.Name("AyGraamTransferPreference"), object: nil, queue: .main) { [weak self] _ in
++            guard let self else { return }
++            self.update(self.latest)
++        }
++    }
++
++    deinit {
++        if let observer = self.observer { NotificationCenter.default.removeObserver(observer) }
++        self.finish()
++    }
++
++    private func finish() {
++        #if canImport(ActivityKit)
++        if #available(iOS 16.2, *), let running = self.activity as? Activity<AyGraamTransferAttributes> {
++            Task { await running.end(nil, dismissalPolicy: .immediate) }
++        }
++        #endif
++        self.previous = -1
++        self.lastUpdate = 0
++        self.activity = nil
++    }
++
++    func update(_ fraction: Double?) {
++        self.latest = fraction
++        #if canImport(ActivityKit)
++        guard #available(iOS 16.2, *) else { return }
++        guard AyuSettings.transferLiveActivity, let fraction, fraction.isFinite, fraction < 1.0 else {
++            self.finish()
++            return
++        }
++        let percent = Int(max(0.0, fraction) * 100.0)
++        let now = ProcessInfo.processInfo.systemUptime
++        guard percent != self.previous, now - self.lastUpdate >= 1.0 else { return }
++        self.lastUpdate = now
++        let content = ActivityContent(state: AyGraamTransferAttributes.ContentState(percent: percent), staleDate: Date().addingTimeInterval(90))
++        if let running = self.activity as? Activity<AyGraamTransferAttributes> {
++            Task { await running.update(content) }
++        } else if ActivityAuthorizationInfo().areActivitiesEnabled {
++            self.activity = try? Activity<AyGraamTransferAttributes>.request(attributes: AyGraamTransferAttributes(uploading: self.uploading), content: content, pushType: nil)
++        }
++        if self.activity != nil { self.previous = percent }
++        #endif
++    }
++}
+diff --git a/submodules/TelegramUI/Sources/ChatController.swift b/submodules/TelegramUI/Sources/ChatController.swift
+index 51ea8df..307dd69 100644
+--- a/submodules/TelegramUI/Sources/ChatController.swift
++++ b/submodules/TelegramUI/Sources/ChatController.swift
+@@ -7714,7 +7714,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+                     // visible in the foreground, so a recording started behind a covering screen or while
+                     // backgrounded is still reported once the chat comes into view.
+                     if let strongSelf = self, strongSelf.isApplicationInForegroundValue, strongSelf.traceVisibility() {
+-                        let _ = strongSelf.context.engine.messages.addSecretChatMessageScreenshot(peerId: peerId).startStandalone()
++                        if !AyuSettings.dontNotifyScreenshots {
++                            let _ = strongSelf.context.engine.messages.addSecretChatMessageScreenshot(peerId: peerId).startStandalone()
++                        }
+                         return true
+                     } else {
+                         return false
+@@ -8966,7 +8968,8 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+     }
+             
+     func transformEnqueueMessages(_ messages: [EnqueueMessage], postpone: Bool = false) -> [EnqueueMessage] {
+-        let silentPosting = self.presentationInterfaceState.interfaceState.silentPosting
++        // Ayo: optional silent-by-default for the normal send button (long-press "send with sound" still overrides)
++        let silentPosting = self.presentationInterfaceState.interfaceState.silentPosting || (AyuSettings.sendSilentlyByDefault && self.presentationInterfaceState.chatLocation.peerId?.namespace != Namespaces.Peer.SecretChat)
+         return transformEnqueueMessages(messages, silentPosting: silentPosting, postpone: postpone)
+     }
+     
+diff --git a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
+index 43adb0d..496f875 100644
+--- a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
++++ b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
+@@ -1367,6 +1367,34 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
+             }
+         }
+         
++        // Ayo: show previous versions of an edited message
++        let ayoEditHistory = AyuMessageHistory.shared.edits(for: message.id, account: context.account.peerId)
++        if !ayoEditHistory.isEmpty {
++            actions.append(.action(ContextMenuActionItem(text: "История правок", icon: { theme in
++                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Edit"), color: theme.actionSheet.primaryTextColor)
++            }, action: { c, _ in
++                c?.dismiss(completion: {
++                    let presentationData = context.sharedContext.currentPresentationData.with { $0 }
++                    let formatter = DateFormatter()
++                    formatter.dateStyle = .short
++                    formatter.timeStyle = .short
++                    var parts: [String] = []
++                    for entry in ayoEditHistory {
++                        parts.append("\(formatter.string(from: Date(timeIntervalSince1970: Double(entry.date)))):\n\(entry.text)")
++                    }
++                    parts.append("Сейчас:\n\(message.text)")
++                    controllerInteraction.presentController(textAlertController(
++                        context: context,
++                        title: "История правок",
++                        text: parts.joined(separator: "\n\n"),
++                        actions: [
++                            TextAlertAction(type: .defaultAction, title: presentationData.strings.Common_OK, action: {})
++                        ]
++                    ), nil)
++                })
++            })))
++        }
++        
+         let isCopyProtected = chatPresentationInterfaceState.copyProtectionEnabled || message.isCopyProtected()
+         if !messageText.isEmpty || richMessageMarkdown != nil || (resourceAvailable && isImage) || diceEmoji != nil {
+             if !isExpired {
+diff --git a/submodules/TelegramUI/Sources/SharedAccountContext.swift b/submodules/TelegramUI/Sources/SharedAccountContext.swift
+index 6182073..2287ce8 100644
+--- a/submodules/TelegramUI/Sources/SharedAccountContext.swift
++++ b/submodules/TelegramUI/Sources/SharedAccountContext.swift
+@@ -378,6 +378,10 @@ public final class SharedAccountContextImpl: SharedAccountContext {
+     init(mainWindow: Window1?, sharedContainerPath: String, basePath: String, encryptionParameters: EngineValueBoxEncryptionParameters, accountManager: AccountManager<TelegramAccountManagerTypes>, appLockContext: AppLockContext, notificationController: NotificationContainerController?, applicationBindings: TelegramApplicationBindings, initialPresentationDataAndSettings: InitialPresentationDataAndSettings, networkArguments: NetworkInitializationArguments, hasInAppPurchases: Bool, rootPath: String, legacyBasePath: String?, apsNotificationToken: Signal<Data?, NoError>, voipNotificationToken: Signal<Data?, NoError>, firebaseSecretStream: Signal<[String: String], NoError>, setNotificationCall: @escaping (PresentationCall?) -> Void, navigateToChat: @escaping (AccountRecordId, EnginePeer.Id, EngineMessage.Id?, Bool) -> Void, displayUpgradeProgress: @escaping (Float?) -> Void = { _ in }, appDelegate: AppDelegate?, testingEnvironment: Bool = false) {
+         assert(Queue.mainQueue().isCurrent())
+ 
++        AyoHooks.makeSettingsController = { context in
++            return ayoSettingsController(context: context)
++        }
++        
+         precondition(!testHasInstance)
+         testHasInstance = true
+         
+diff --git a/submodules/TelegramUI/Sources/SharedWakeupManager.swift b/submodules/TelegramUI/Sources/SharedWakeupManager.swift
+index 0e41f69..c2753e7 100644
+--- a/submodules/TelegramUI/Sources/SharedWakeupManager.swift
++++ b/submodules/TelegramUI/Sources/SharedWakeupManager.swift
+@@ -82,6 +82,7 @@ public final class SharedWakeupManager {
+     private var inForegroundDisposable: Disposable?
+     private var hasActiveAudioSessionDisposable: Disposable?
+     private var tasksDisposable: Disposable?
++    private let aygraamUploadActivity = AyGraamTransferProgress(uploading: true)
+     private var pendingMediaUploadsDisposable: Disposable?
+     private var pendingStoryUploadsDisposable: Disposable?
+     private var currentTask: (UIBackgroundTaskIdentifier, Double, SwiftSignalKit.Timer)?
+@@ -319,6 +320,8 @@ public final class SharedWakeupManager {
+                 return
+             }
+             strongSelf.pendingMediaUploadsByKey = pendingMediaUploadsByKey
++            let values = pendingMediaUploadsByKey.values
++            strongSelf.aygraamUploadActivity.update(values.isEmpty ? nil : Double(values.reduce(0, +)) / Double(values.count))
+             strongSelf.updateBackgroundProcessingTaskStateFromPendingMediaUploads()
+         })
+         
+diff --git a/submodules/UIKitRuntimeUtils/Source/UIKitRuntimeUtils/UIKitUtils.m b/submodules/UIKitRuntimeUtils/Source/UIKitRuntimeUtils/UIKitUtils.m
+index 3191bf1..f47aced 100644
+--- a/submodules/UIKitRuntimeUtils/Source/UIKitRuntimeUtils/UIKitUtils.m
++++ b/submodules/UIKitRuntimeUtils/Source/UIKitRuntimeUtils/UIKitUtils.m
+@@ -296,7 +296,19 @@ NSObject * _Nullable makeColorMatrixFilter() {
+ 
+ static const void *layerDisableScreenshotsKey = &layerDisableScreenshotsKey;
+ 
++// Ayo: same key as AyuSettings.allowScreenshots (TelegramCore), default on.
++static bool ayoAllowScreenshots(void) {
++    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
++    if ([defaults objectForKey:@"ayo.allowScreenshots"] == nil) {
++        return true;
++    }
++    return [defaults boolForKey:@"ayo.allowScreenshots"];
++}
++
+ void setLayerDisableScreenshots(CALayer * _Nonnull layer, bool disableScreenshots) {
++    if (disableScreenshots && ayoAllowScreenshots()) {
++        disableScreenshots = false;
++    }
+     static UITextField *textField = nil;
+     static UIView *secureView = nil;
+     static dispatch_once_t onceToken;
