@@ -1,0 +1,62 @@
+name: Check Telegram source and Swift syntax
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'upstream.json'
+      - 'patches/**'
+      - 'recovery/branding/**'
+      - 'scripts/**'
+      - '.github/workflows/source-check.yml'
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Fetch and patch the pinned Telegram sources
+        run: |
+          set -euo pipefail
+          ref=$(python3 -c 'import json; print(json.load(open("upstream.json"))["ref"])')
+          git init upstream
+          git -C upstream fetch --depth=1 https://github.com/TelegramMessenger/Telegram-iOS.git "$ref"
+          git -C upstream checkout --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = "$ref"
+          git -C upstream apply --check --whitespace=nowarn "$GITHUB_WORKSPACE/patches/aygraam-13.5.patch"
+          git -C upstream apply --whitespace=nowarn "$GITHUB_WORKSPACE/patches/aygraam-13.5.patch"
+          python3 scripts/prepare.py upstream --unsigned
+          python3 recovery/branding/apply_branding.py upstream AyGraam
+      - name: Parse changed Swift sources without an Apple SDK
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          swiftc --version
+          git ls-files -m -o --exclude-standard -z -- '*.swift' > "$RUNNER_TEMP/sources"
+          test -s "$RUNNER_TEMP/sources"
+          tr '\0' '\n' < "$RUNNER_TEMP/sources"
+          xargs -0 -n 1 swiftc -frontend -parse < "$RUNNER_TEMP/sources"
+      - name: Compile and exercise Foundation preferences
+        run: |
+          set -eu
+          cat > "$RUNNER_TEMP/main.swift" <<'SWIFT'
+          import Foundation
+          precondition(!AyuSettings.keepEditHistory && !AyuSettings.keepDeletedMessages)
+          precondition(!AyuSettings.notifyDeletedEdited)
+          AyuSettings.showSeconds = true
+          AyuSettings.autoCacheCleanInterval = 86400
+          AyuSettings.transferLiveActivity = false
+          AyuSettings.outgoingBubbleColors = [0xabcdef, 0x103048]
+          precondition(AyuSettings.outgoingBubbleColors == [0xabcdef, 0x103048])
+          precondition(AyuSettings.showSeconds && !AyuSettings.transferLiveActivity)
+          precondition(AyuSettings.autoCacheCleanInterval == 86400)
+          AyuSettings.outgoingBubbleColors = []
+          precondition(AyuSettings.outgoingBubbleColors.isEmpty)
+          print("Settings defaults and read/write tests passed")
+          SWIFT
+          swiftc upstream/submodules/TelegramCore/Sources/AyuSettings.swift "$RUNNER_TEMP/main.swift" -o "$RUNNER_TEMP/PreferencesTest"
+          "$RUNNER_TEMP/PreferencesTest"
