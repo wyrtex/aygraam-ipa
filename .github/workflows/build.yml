@@ -115,6 +115,8 @@ jobs:
           set -eu
           git -C upstream apply --check --whitespace=nowarn "$GITHUB_WORKSPACE/patches/aygraam-13.5.patch"
           git -C upstream apply --whitespace=nowarn "$GITHUB_WORKSPACE/patches/aygraam-13.5.patch"
+          git -C upstream apply --check --whitespace=nowarn "$GITHUB_WORKSPACE/patches/profiles.patch"
+          git -C upstream apply --whitespace=nowarn "$GITHUB_WORKSPACE/patches/profiles.patch"
       - name: Apply startup patches and build configuration
         env:
           TG_API_ID: ${{ secrets.TG_API_ID }}

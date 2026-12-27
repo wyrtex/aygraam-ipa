@@ -29,6 +29,8 @@ jobs:
           test "$(git -C upstream rev-parse HEAD)" = "$ref"
           git -C upstream apply --check --whitespace=nowarn "$GITHUB_WORKSPACE/patches/aygraam-13.5.patch"
           git -C upstream apply --whitespace=nowarn "$GITHUB_WORKSPACE/patches/aygraam-13.5.patch"
+          git -C upstream apply --check --whitespace=nowarn "$GITHUB_WORKSPACE/patches/profiles.patch"
+          git -C upstream apply --whitespace=nowarn "$GITHUB_WORKSPACE/patches/profiles.patch"
           python3 scripts/prepare.py upstream --unsigned
           python3 recovery/branding/apply_branding.py upstream AyGraam
       - name: Parse changed Swift sources without an Apple SDK
@@ -56,7 +58,30 @@ jobs:
           precondition(AyuSettings.autoCacheCleanInterval == 86400)
           AyuSettings.outgoingBubbleColors = []
           precondition(AyuSettings.outgoingBubbleColors.isEmpty)
-          print("Settings defaults and read/write tests passed")
+          precondition(!AGProfileOption.streamer.enabled)
+          AGProfileOption.confirmCall.enabled = true
+          precondition(AGProfileOption.confirmCall.enabled)
+          precondition(AGProfileOption.estimatedMonth(0) == nil)
+          precondition(AGProfileOption.estimatedMonth(99_000_000_000) == nil)
+          let date = AGProfileOption.estimatedMonth(9_150_000_000, now: Date(timeIntervalSince1970: 1_800_000_000))!
+          precondition(Calendar(identifier: .gregorian).component(.month, from: date) == 11)
+          var record = AGObservation()
+          record.collect = true
+          record.showTime = true
+          record.record(from: 180, to: 210, now: 210)
+          record.record(from: 210, to: 228, now: 228)
+          record.record(from: 228, to: 500, now: 500)
+          precondition(record.seconds(200..<500) == 28)
+          precondition(record.seconds(0..<200) == 20)
+          precondition(record.last == 500)
+          let data = try JSONEncoder().encode(record)
+          let restored = try JSONDecoder().decode(AGObservation.self, from: data)
+          precondition(restored.seconds(0..<500) == 48)
+          record.record(from: 90000, to: 90015, now: 90015)
+          precondition(record.sessions.count == 1)
+          record.clearStats()
+          precondition(record.sessions.isEmpty)
+          print("Settings, date estimation, interval boundaries, gaps and retention passed")
           SWIFT
           swiftc upstream/submodules/TelegramCore/Sources/AyuSettings.swift "$RUNNER_TEMP/main.swift" -o "$RUNNER_TEMP/PreferencesTest"
           "$RUNNER_TEMP/PreferencesTest"

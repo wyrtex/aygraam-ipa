@@ -1,0 +1,791 @@
+diff --git a/submodules/AccountContext/Sources/AyoHooks.swift b/submodules/AccountContext/Sources/AyoHooks.swift
+index b63a751..1f8288f 100644
+--- a/submodules/AccountContext/Sources/AyoHooks.swift
++++ b/submodules/AccountContext/Sources/AyoHooks.swift
+@@ -6,3 +6,136 @@ import Display
+ public enum AyoHooks {
+     public static var makeSettingsController: ((AccountContext) -> ViewController)?
+ }
++
++import TelegramCore
++import SwiftSignalKit
++import ObjectiveC
++
++// Owned by each main AccountContext. Only consume Telegram's existing presence stream.
++public final class AGPresenceMonitor {
++    private static var key: UInt8 = 0
++    public static func get(_ context: AccountContext) -> AGPresenceMonitor {
++        if let value = objc_getAssociatedObject(context, &key) as? AGPresenceMonitor { return value }
++        let value = AGPresenceMonitor(context)
++        objc_setAssociatedObject(context, &key, value, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
++        return value
++    }
++
++    private let engine: TelegramEngine
++    private let path: URL
++    private var records: [String: AGObservation] = [:]
++    private var foreground: Disposable?
++    private var subscriptions: [String: Disposable] = [:]
++    private var onlineUntil: [String: Int] = [:]
++    private var started: [String: Int] = [:]
++    private var active = false
++    private var scheduled = false
++    private var now: Int { Int(Date().timeIntervalSince1970) }
++
++    private init(_ context: AccountContext) {
++        self.engine = context.engine
++        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
++        self.path = base.appendingPathComponent("AGActivity-\(context.account.id.int64).json")
++        if let data = try? Data(contentsOf: self.path), let decoded = try? JSONDecoder().decode([String: AGObservation].self, from: data) {
++            self.records = decoded
++        }
++        self.foreground = (context.sharedContext.applicationBindings.applicationInForeground
++        |> deliverOnMainQueue).start(next: { [weak self] active in
++            guard let self, self.active != active else { return }
++            self.active = active
++            if active {
++                for id in Array(self.records.keys) { self.follow(id) }
++                self.schedule()
++            } else {
++                if !self.records.isEmpty { self.sample() }
++                for item in self.subscriptions.values { item.dispose() }
++                self.subscriptions.removeAll()
++                self.started.removeAll()
++                self.onlineUntil.removeAll()
++            }
++        })
++    }
++    deinit {
++        self.foreground?.dispose()
++        for item in self.subscriptions.values { item.dispose() }
++    }
++    private func save() {
++        if self.records.isEmpty {
++            try? FileManager.default.removeItem(at: self.path)
++        } else if let data = try? JSONEncoder().encode(self.records) {
++            try? data.write(to: self.path, options: [.atomic, .completeFileProtection])
++        }
++    }
++    private func follow(_ id: String) {
++        guard self.active, let raw = Int64(id), self.subscriptions[id] == nil else { return }
++        let peer = EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: EnginePeer.Id.Id._internalFromInt64Value(raw))
++        self.subscriptions[id] = (self.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Presence(id: peer))
++        |> deliverOnMainQueue).start(next: { [weak self] value in
++            guard let self, self.active, self.records[id] != nil else { return }
++            let now = self.now
++            self.advance(id, now)
++            if let value, case let .present(until) = value.status, Int(until) > now, until != Int32.max {
++                self.onlineUntil[id] = Int(until)
++                self.started[id] = now
++                self.records[id]?.record(from: nil, to: now, now: now)
++            } else {
++                self.started[id] = nil
++                self.onlineUntil[id] = nil
++            }
++            self.save()
++        })
++    }
++    private func advance(_ id: String, _ time: Int) {
++        guard let start = self.started[id], let end = self.onlineUntil[id] else { return }
++        if time >= start && time - start <= 65 {
++            self.records[id]?.record(from: start, to: min(end, time), now: time)
++        }
++        self.started[id] = time < end ? time : nil
++    }
++    private func sample() {
++        let time = self.now
++        for id in Array(self.started.keys) { self.advance(id, time) }
++        self.save()
++        NotificationCenter.default.post(name: Notification.Name("AGObservationTick"), object: self)
++    }
++    private func schedule() {
++        guard self.active, !self.records.isEmpty, !self.scheduled else { return }
++        self.scheduled = true
++        let delay: Double = self.records.count <= 5 ? 15 : (self.records.count <= 20 ? 30 : 60)
++        Queue.mainQueue().after(delay, { [weak self] in
++            guard let self else { return }
++            self.scheduled = false
++            if self.active { self.sample(); self.schedule() }
++        })
++    }
++    public func read(_ id: String) -> AGObservation {
++        return self.records[id] ?? AGObservation()
++    }
++    public func change(_ id: String, _ update: (inout AGObservation) -> Void) {
++        self.advance(id, self.now)
++        var item = self.read(id)
++        update(&item)
++        if !item.showTime { item.last = nil }
++        if !item.collect { item.clearStats() }
++        if item.collect || item.showTime {
++            self.records[id] = item
++            self.follow(id)
++            self.schedule()
++        } else {
++            self.records[id] = nil
++            self.subscriptions.removeValue(forKey: id)?.dispose()
++            self.started[id] = nil
++            self.onlineUntil[id] = nil
++        }
++        self.save()
++    }
++    public func subtitle(_ id: String) -> String? {
++        guard let item = self.records[id], item.showTime else { return nil }
++        if (self.onlineUntil[id] ?? 0) > self.now { return "в сети" }
++        guard let last = item.last else { return nil }
++        let date = Date(timeIntervalSince1970: Double(last))
++        let fmt = DateFormatter()
++        fmt.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : "dd.MM HH:mm"
++        return "Замечен в сети · " + fmt.string(from: date)
++    }
++}
+diff --git a/submodules/ChatListUI/Sources/ChatListController.swift b/submodules/ChatListUI/Sources/ChatListController.swift
+index 4ac5340..8e752cc 100644
+--- a/submodules/ChatListUI/Sources/ChatListController.swift
++++ b/submodules/ChatListUI/Sources/ChatListController.swift
+@@ -7161,6 +7161,7 @@ public func chatListHeaderOverflowInfo(strings: PresentationStrings) -> [AnyHash
+     return [
+         "compose": NavigationBarComponent.OverflowInfo(title: strings.Compose_NewMessage, iconName: "Chat List/ComposeIcon", priority: 3),
+         "proxy": NavigationBarComponent.OverflowInfo(title: strings.SocksProxySetup_Title, iconName: "Chat List/ProxyShieldIcon", priority: 2),
++        "ayoSettings": NavigationBarComponent.OverflowInfo(title: "AyGraam", iconName: "Chat List/AyoSettingsIcon", priority: 2),
+         "story": NavigationBarComponent.OverflowInfo(title: strings.StoryFeed_AddStory, iconName: "Chat List/AddStoryIcon", priority: 1),
+         "more": NavigationBarComponent.OverflowInfo(title: strings.Common_More, iconName: nil, priority: nil)
+     ]
+diff --git a/submodules/ICloudResources/Sources/ICloudResources.swift b/submodules/ICloudResources/Sources/ICloudResources.swift
+index b13f4db..dc60762 100644
+--- a/submodules/ICloudResources/Sources/ICloudResources.swift
++++ b/submodules/ICloudResources/Sources/ICloudResources.swift
+@@ -121,23 +121,35 @@ private func audioArtworkData(from asset: AVURLAsset) -> Data? {
+     return nil
+ }
+ 
+-private func descriptionWithUrl(_ url: URL) -> ICloudFileDescription? {
+-    if #available(iOSApplicationExtension 9.0, iOS 9.0, *) {
+-        guard url.startAccessingSecurityScopedResource() else {
+-            return nil
+-        }
+-        
+-        guard let urlData = try? url.bookmarkData(options: URL.BookmarkCreationOptions.suitableForBookmarkFile, includingResourceValuesForKeys: nil, relativeTo: nil) else {
+-            return nil
++// The import picker has already materialized a private local copy, even for
++// Files providers. It doesn't require an iCloud entitlement or a file bookmark.
++public func agImportedDescription(_ url: URL) -> Signal<ICloudFileDescription?, NoError> {
++    return Signal { subscriber in
++        Queue.concurrentDefaultQueue().async {
++            subscriber.putNext(descriptionWithUrl(url, imported: true))
++            subscriber.putCompletion()
+         }
++        return EmptyDisposable
++    }
++}
++
++private func descriptionWithUrl(_ url: URL, imported: Bool = false) -> ICloudFileDescription? {
++    if #available(iOSApplicationExtension 9.0, iOS 9.0, *) {
++        let acquired = url.startAccessingSecurityScopedResource()
++        defer { if acquired { url.stopAccessingSecurityScopedResource() } }
++        guard acquired || imported else { return nil }
++        guard url.isFileURL, FileManager.default.isReadableFile(atPath: url.path),
++              (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { return nil }
++        let bookmark = try? url.bookmarkData(options: [.suitableForBookmarkFile], includingResourceValuesForKeys: nil, relativeTo: nil)
++        guard imported || bookmark != nil else { return nil }
++        let urlData = bookmark ?? Data()
+         
+         guard let values = try? url.resourceValues(forKeys: Set([.fileSizeKey])), let fileSize = values.fileSize else {
+             return nil
+         }
+         
+-        guard let fileName = (url.lastPathComponent as NSString).removingPercentEncoding else {
+-            return nil
+-        }
++        let fileName = url.lastPathComponent
++        guard !fileName.isEmpty else { return nil }
+         
+         var audioMetadata: ICloudFileDescription.AudioMetadata?
+         let fileExtension = url.pathExtension.lowercased()
+@@ -185,8 +197,6 @@ private func descriptionWithUrl(_ url: URL) -> ICloudFileDescription? {
+             audioMetadata: audioMetadata
+         )
+         
+-        url.stopAccessingSecurityScopedResource()
+-        
+         return result
+     } else {
+         return nil
+@@ -219,11 +229,13 @@ public func iCloudFileDescription(_ url: URL) -> Signal<ICloudFileDescription?,
+             query.query.predicate = NSPredicate(format: "%K.lastPathComponent == %@", NSMetadataItemFSNameKey, url.lastPathComponent)
+             query.query.valueListAttributes = [NSMetadataItemFSSizeKey]
+             
+-            let observer = NotificationCenter.default.addObserver(forName: NSNotification.Name.NSMetadataQueryDidFinishGathering, object: query, queue: OperationQueue.main, using: { notification in
++            let observer = NotificationCenter.default.addObserver(forName: NSNotification.Name.NSMetadataQueryDidFinishGathering, object: query.query, queue: OperationQueue.main, using: { notification in
+                 query.query.disableUpdates()
+                 
+                 guard let metadataItem = query.query.results.first as? NSMetadataItem else {
+-                    query.query.enableUpdates()
++                    query.query.stop()
++                    subscriber.putNext(nil)
++                    subscriber.putCompletion()
+                     return
+                 }
+                 
+@@ -239,7 +251,10 @@ public func iCloudFileDescription(_ url: URL) -> Signal<ICloudFileDescription?,
+                 subscriber.putCompletion()
+             })
+             
+-            query.query.start()
++            if !query.query.start() {
++                subscriber.putNext(nil)
++                subscriber.putCompletion()
++            }
+             
+             return ActionDisposable {
+                 Queue.mainQueue().async {
+@@ -298,13 +313,15 @@ public func fetchICloudFileResource(resource: ICloudFileResource) -> Signal<Engi
+             }
+         }
+         
+-        guard url.startAccessingSecurityScopedResource() else {
++        let acquired = url.startAccessingSecurityScopedResource()
++        guard acquired || (resource.thumbnail && FileManager.default.isReadableFile(atPath: url.path)) else {
+             subscriber.putCompletion()
+             return EmptyDisposable
+         }
+-        
++
+         let complete = {
+             if resource.thumbnail {
++                defer { if acquired { url.stopAccessingSecurityScopedResource() } }
+                 let tempFile = EngineTempBox.shared.tempFile(fileName: "thumb.jpg")
+                 var data = Data()
+                 let fileExtension = url.pathExtension.lowercased()
+diff --git a/submodules/LegacyMediaPickerUI/Sources/LegacyICloudFilePicker.swift b/submodules/LegacyMediaPickerUI/Sources/LegacyICloudFilePicker.swift
+index 091f98e..fd1ef45 100644
+--- a/submodules/LegacyMediaPickerUI/Sources/LegacyICloudFilePicker.swift
++++ b/submodules/LegacyMediaPickerUI/Sources/LegacyICloudFilePicker.swift
+@@ -120,6 +120,10 @@ private final class LegacyICloudFileController: LegacyController, UIDocumentPick
+         }
+     }
+     
++    func finishIfMissingResult() {
++        if !self.pickerPresentation.isFinished { self.finish(urls: []) }
++    }
++
+     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+         self.finish(urls: [])
+     }
+@@ -171,9 +175,13 @@ public func legacyICloudFilePicker(theme: PresentationTheme, mode: LegacyICloudF
+         controller = DocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: mode.asCopy)
+     }
+     controller.forceDarkTheme = forceDarkTheme || theme.overallDarkAppearance
++    // UIKit can dismiss the picker before calling its weak delegate.
+     controller.didDisappear = { [weak legacyController] in
+-        legacyController?.pickerDidDisappear()
+-        dismissImpl?()
++        guard let legacyController else { return }
++        legacyController.pickerDidDisappear()
++        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [legacyController] in
++            legacyController.finishIfMissingResult()
++        }
+     }
+     controller.delegate = legacyController
+     if #available(iOSApplicationExtension 11.0, iOS 11.0, *), hasMultiselection {
+@@ -193,9 +201,7 @@ public func legacyICloudFilePicker(theme: PresentationTheme, mode: LegacyICloudF
+     }
+     
+     dismissImpl = { [weak legacyController] in
+-        if let legacyController = legacyController {
+-            legacyController.dismiss()
+-        }
++        legacyController?.dismiss()
+         dismissed()
+     }
+     legacyController.bindHost(DocumentPickerHostViewController())
+diff --git a/submodules/SettingsUI/Sources/AyoSettingsController.swift b/submodules/SettingsUI/Sources/AyoSettingsController.swift
+index 5732c98..cf43bf7 100644
+--- a/submodules/SettingsUI/Sources/AyoSettingsController.swift
++++ b/submodules/SettingsUI/Sources/AyoSettingsController.swift
+@@ -168,6 +168,7 @@ public func ayoSettingsController(context: AccountContext) -> ViewController {
+     let sections: () -> [AyoSection] = {
+         return [
+             AyoSection(rows: [
++                .disclosure(key: "open:profiles", title: "Профили", label: "", icon: icon),
+                 .disclosure(key: "open:ghost", title: "Режим призрака", label: AyuSettings.ghostModeEnabled ? "Вкл" : "", icon: icon),
+                 .disclosure(key: "open:spy", title: "Шпион", label: "", icon: icon),
+                 .disclosure(key: "open:custom", title: "Кастомизация", label: "", icon: icon),
+@@ -187,6 +188,7 @@ public func ayoSettingsController(context: AccountContext) -> ViewController {
+         let target = String(key.dropFirst("open:".count))
+         let sub: ViewController
+         switch target {
++        case "profiles": sub = agProfilesController(context: context)
+         case "ghost": sub = ayoGhostController(context: context)
+         case "spy": sub = ayoSpyController(context: context)
+         case "custom": sub = ayoCustomController(context: context)
+@@ -202,6 +204,37 @@ public func ayoSettingsController(context: AccountContext) -> ViewController {
+ 
+ // MARK: - Ghost mode
+ 
++private func agProfilesController(context: AccountContext) -> ViewController {
++    func row(_ key: AGProfileOption, _ name: String) -> AyoRow {
++        return .toggle(key: key.rawValue, title: name, value: key.enabled)
++    }
++    return ayoListController(context: context, title: "Профили", sectionsBuilder: {
++        return [
++            AyoSection(rows: [
++                .header("Сведения"),
++                row(.identifier, "Показывать ID"),
++                row(.photoDC, "Дата-центр фото"),
++                row(.registration, "Дата регистрации"),
++                row(.created, "Дата создания чата"),
++                row(.joined, "Дата вступления"),
++                .footer("Нажмите на ID, чтобы скопировать. Знак ≈ означает оценку по ID, она может отличаться на месяцы и даже годы. DC относится к фотографии. Некоторые даты Telegram не сообщает.")
++            ]),
++            AyoSection(rows: [
++                .header("Безопасность"),
++                row(.confirmCall, "Подтверждать вызов"),
++                row(.streamer, "Режим стримера"),
++                .footer("Режим стримера скрывает экран профиля при захвате экрана. Проверьте на тестовом скриншоте перед эфиром. Другие экраны и всплывающие окна могут быть видны.")
++            ]),
++            AyoSection(rows: [
++                .header("Активность"),
++                .footer("Включается отдельно в профиле. Учитываются только видимые статусы, пока приложение активно. Время приблизительное. Прочерк означает, что наблюдений не было. Отключение статистики удаляет её.")
++            ])
++        ]
++    }, toggle: { key, value in
++        if let setting = AGProfileOption(rawValue: key) { setting.enabled = value }
++    }, select: { _, _ in })
++}
++
+ private func ayoGhostController(context: AccountContext) -> ViewController {
+     let sections: () -> [AyoSection] = {
+         return [
+diff --git a/submodules/TelegramCore/Sources/AyuSettings.swift b/submodules/TelegramCore/Sources/AyuSettings.swift
+index 36ee1d0..1aae901 100644
+--- a/submodules/TelegramCore/Sources/AyuSettings.swift
++++ b/submodules/TelegramCore/Sources/AyuSettings.swift
+@@ -171,3 +171,72 @@ public enum AyuSettings {
+         }
+     }
+ }
++
++public enum AGProfileOption: String, CaseIterable {
++    case identifier, photoDC, registration, created, joined, confirmCall, streamer
++    public var enabled: Bool {
++        get {
++            let stored = UserDefaults.standard.object(forKey: "aygraam.profile." + rawValue) as? Bool
++            return stored ?? (self != .streamer && self != .confirmCall)
++        }
++        nonmutating set {
++            UserDefaults.standard.set(newValue, forKey: "aygraam.profile." + rawValue)
++            if self == .streamer {
++                NotificationCenter.default.post(name: Notification.Name("AGProfilePrivacy"), object: nil)
++            }
++        }
++    }
++
++    // Rounded, approximate ID cohorts (millions). Avoid extrapolating beyond our sample.
++    // Derived from Jobians/telegram-id-age and a November 2026 calibration.
++    public static func estimatedMonth(_ id: Int64, now: Date = Date()) -> Date? {
++        let anchors: [(Double, Int, Int)] = [
++            (0,2013,8),(3,2013,11),(38,2014,4),(63,2014,10),(103,2015,4),
++            (126,2015,10),(182,2016,4),(295,2016,10),(342,2017,4),(400,2017,10),
++            (805,2019,10),(5023,2021,10),(5211,2022,4),(5602,2022,10),
++            (6001,2023,4),(6545,2023,10),(6872,2024,4),(7450,2024,10),
++            (7852,2025,4),(8325,2025,10),(8636,2026,4),(8925,2026,9),(9200,2026,11)
++        ]
++        guard id > 0 else { return nil }
++        let x = Double(id) / 1_000_000
++        for (a, b) in zip(anchors, anchors.dropFirst()) where x <= b.0 {
++            let months = (b.1 - a.1) * 12 + b.2 - a.2
++            let offset = Int((Double(months) * (x - a.0) / (b.0 - a.0)).rounded())
++            let index = a.1 * 12 + a.2 - 1 + offset
++            let calendar = Calendar(identifier: .gregorian)
++            guard let date = calendar.date(from: DateComponents(year: index / 12, month: index % 12 + 1, day: 15)), date <= now else { return nil }
++            return date
++        }
++        return nil
++    }
++}
++
++// Stored intervals are bounded to one day. A gap never counts as time online.
++public struct AGObservation: Codable {
++    public var showTime = false
++    public var collect = false
++    public var last: Int?
++    public var hours = 1
++    public var expanded = false
++    public private(set) var sessions: [Range<Int>] = []
++    public init() {}
++    public mutating func clearStats() {
++        sessions.removeAll()
++        expanded = false
++    }
++    public mutating func record(from: Int?, to: Int, now: Int) {
++        sessions.removeAll { $0.upperBound <= now - 86400 }
++        if showTime { last = to }
++        guard collect, let from, to > from, to - from <= 65 else { return }
++        if let previous = sessions.last, previous.upperBound >= from {
++            sessions[sessions.count - 1] = max(now - 86400, previous.lowerBound)..<max(previous.upperBound, to)
++        } else {
++            sessions.append(from..<to)
++        }
++    }
++    public func seconds(_ window: Range<Int>) -> Int {
++        return sessions.reduce(0) { sum, span in
++            sum + max(0, min(window.upperBound, span.upperBound) - max(window.lowerBound, span.lowerBound))
++        }
++    }
++}
+diff --git a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2HeaderModel.swift b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2HeaderModel.swift
+index 939dbdb..ee0c4a3 100644
+--- a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2HeaderModel.swift
++++ b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2HeaderModel.swift
+@@ -55,6 +55,15 @@ final class ChatListV2HeaderModel {
+             result.append(storyButton)
+         }
+         #endif
++        if self.rightButton?.id == AnyHashable("compose"), AyuSettings.showChatListSettingsButton {
++            result.append(NavigationBarComponent.Button(id: "ayoSettings",
++                content: .icon(imageName: "Chat List/AyoSettingsIcon"), tint: .accent,
++                action: { [weak self] _ in
++                    guard let self, let screen = self.screen, let settings = AyoHooks.makeSettingsController?(self.context) else { return }
++                    screen.push(settings)
++                }
++            ))
++        }
+         if let proxyButton = self.proxyButton {
+             result.append(proxyButton)
+         }
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
+index e0f1b15..c3d5861 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
+@@ -1379,7 +1379,11 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+                     subtitleColor = UIColor.white
+                 }
+                 
+-                subtitleStringText = statusData.text
++                if case .user = peer, !statusData.isActivity, let observed = AGPresenceMonitor.get(self.context).subtitle(String(peer.id.id._internalGetInt64Value())) {
++                    subtitleStringText = observed
++                } else {
++                    subtitleStringText = statusData.text
++                }
+                 subtitleAttributes = MultiScaleTextState.Attributes(font: Font.regular(17.0), color: subtitleColor)
+                 smallSubtitleAttributes = MultiScaleTextState.Attributes(font: Font.regular(16.0), color: .white, shadowColor: titleShadowColor)
+                 if statusData.hasHiddenCommunityPrefix {
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift
+index 7dcf0dc..486c6a4 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift
+@@ -78,6 +78,8 @@ func infoItems(
+         items[section] = []
+     }
+     
++    items[.peerInfo] = agProfileRows(data, context, interaction)
++
+     let bioContextAction: (ASDisplayNode, ContextGesture?, CGPoint?) -> Void = { node, gesture, _ in
+         interaction.openBioContextMenu(node, gesture)
+     }
+@@ -980,6 +982,10 @@ func infoItems(
+         if let sectionItems = items[section], !sectionItems.isEmpty {
+             result.append((section, sectionItems))
+         }
++        if section == .peerInfo, data.threadData == nil, case let .user(user) = data.peer {
++            let activity = agActivityRows(user, context, interaction)
++            if !activity.isEmpty { result.append((AnyHashable("ag.activity"), activity)) }
++        }
+     }
+     return result
+ }
+@@ -1907,3 +1913,132 @@ func editingItems(data: PeerInfoScreenData?, boostStatus: ChannelBoostStatus?, s
+     }
+     return result
+ }
++
++private func agProfileDate(_ timestamp: Int32?) -> String {
++    guard let timestamp, timestamp > 0 else { return "Неизвестно" }
++    let format = DateFormatter()
++    format.locale = Locale(identifier: "ru_RU")
++    format.dateFormat = "d MMMM yyyy"
++    return format.string(from: Date(timeIntervalSince1970: TimeInterval(timestamp)))
++}
++
++private func agRegistration(_ user: TelegramUser, _ data: PeerInfoScreenData) -> String {
++    let format = DateFormatter()
++    format.locale = Locale(identifier: "ru_RU")
++    format.dateFormat = "LLLL yyyy"
++    if let supplied = (data.cachedData as? CachedUserData)?.peerStatusSettings?.registrationDate, !supplied.isEmpty {
++        let parts = supplied.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
++        if parts.count == 2 {
++            let month = parts[0] > 12 ? parts[1] : parts[0]
++            let year = parts[0] > 12 ? parts[0] : parts[1]
++            if (1...12).contains(month), (2013...2100).contains(year),
++               let date = Calendar(identifier: .gregorian).date(from: DateComponents(year: year, month: month, day: 15)) {
++                return format.string(from: date)
++            }
++        }
++        return supplied
++    }
++    guard let estimate = AGProfileOption.estimatedMonth(user.id.id._internalGetInt64Value()) else { return "Неизвестно" }
++    return "≈ " + format.string(from: estimate)
++}
++
++func agProfileRows(_ data: PeerInfoScreenData, _ context: AccountContext, _ interaction: PeerInfoInteraction) -> [PeerInfoScreenItem] {
++    guard let peer = data.peer, data.threadData == nil else { return [] }
++    let id = String(peer.id.id._internalGetInt64Value())
++    var rows: [PeerInfoScreenItem] = []
++    func field(_ key: String, _ label: String, _ text: String, _ tap: (() -> Void)? = nil) {
++        rows.append(PeerInfoScreenLabeledValueItem(id: "ag." + key, label: label, text: text,
++            textColor: tap == nil ? .primary : .accent, action: tap.map { handler in
++                return { _, _ in handler() }
++            }, requestLayout: { animated in interaction.requestLayout(animated) }))
++    }
++    if AGProfileOption.identifier.enabled {
++        field("id", "ID", id) {
++            UIPasteboard.general.string = id
++            UINotificationFeedbackGenerator().notificationOccurred(.success)
++        }
++    }
++    if AGProfileOption.photoDC.enabled {
++        let dc = (peer.smallProfileImage?.resource as? CloudPeerPhotoSizeMediaResource)?.datacenterId
++        field("dc", "Дата-центр фото", dc.flatMap { $0 > 0 ? "DC \($0)" : nil } ?? "Неизвестно")
++    }
++    if case let .user(user) = peer {
++        if AGProfileOption.registration.enabled {
++            field("registration", "Дата регистрации", agRegistration(user, data))
++        }
++    } else if case let .channel(channel) = peer {
++        let owner = channel.flags.contains(.isCreator)
++        let member = channel.participationStatus == .member
++        if AGProfileOption.created.enabled {
++            field("created", "Дата создания", agProfileDate(owner || !member ? channel.creationDate : nil))
++        }
++        if AGProfileOption.joined.enabled {
++            field("joined", "Вы вступили", agProfileDate(member || owner ? channel.creationDate : nil))
++        }
++    } else if case let .legacyGroup(group) = peer {
++        if AGProfileOption.created.enabled {
++            field("created", "Дата создания", agProfileDate(group.creationDate))
++        }
++        if AGProfileOption.joined.enabled {
++            var joined: Int32?
++            if let member = (data.cachedData as? CachedGroupData)?.participants?.participants.first(where: { $0.peerId == context.account.peerId }) {
++                switch member {
++                case let .member(_, _, at, _), let .admin(_, _, at, _): joined = at
++                case .creator: joined = group.creationDate
++                }
++            }
++            field("joined", "Вы вступили", agProfileDate(joined))
++        }
++    }
++    return rows
++}
++
++private func agDuration(_ seconds: Int) -> String {
++    if seconds >= 3600 { return "\(seconds / 3600) ч \(seconds % 3600 / 60) мин" }
++    if seconds >= 60 { return "\(seconds / 60) мин \(seconds % 60) с" }
++    return seconds == 0 ? "—" : "\(seconds) с"
++}
++
++private func agActivityRows(_ user: TelegramUser, _ context: AccountContext, _ interaction: PeerInfoInteraction) -> [PeerInfoScreenItem] {
++    guard user.id != context.account.peerId, user.botInfo == nil else { return [] }
++    let id = String(user.id.id._internalGetInt64Value())
++    let monitor = AGPresenceMonitor.get(context)
++    let item = monitor.read(id)
++    let now = Int(Date().timeIntervalSince1970)
++    var rows: [PeerInfoScreenItem] = []
++    func control(_ key: String, _ label: String, _ title: String, _ update: @escaping (inout AGObservation) -> Void) {
++        rows.append(PeerInfoScreenLabeledValueItem(id: "ag." + key, label: label, text: title, textColor: .accent, action: { _, _ in
++            monitor.change(id, update)
++            interaction.requestLayout(true)
++        }, requestLayout: { interaction.requestLayout($0) }))
++    }
++    control("time", "Показ времени онлайна", item.showTime ? (monitor.subtitle(id) ?? "Вкл. · нет наблюдений") : "Выключен") {
++        $0.showTime.toggle()
++    }
++    control("stats", "Статистика онлайна · 24 ч", item.collect ? "Включена · отключить и очистить" : "Включить для этого профиля") {
++        $0.collect.toggle()
++        $0.expanded = $0.collect
++    }
++    if item.collect {
++        let total = item.seconds((now - 86400)..<now)
++        control("total", "Замечено в сети за 24 ч", (total == 0 ? "Нет наблюдений" : agDuration(total)) + (item.expanded ? "  ▴" : "  ▾")) {
++            $0.expanded.toggle()
++        }
++        if item.expanded {
++            control("interval", "Шаг таблицы · нажмите для смены", "\(item.hours) ч") {
++                $0.hours = $0.hours == 1 ? 3 : ($0.hours == 3 ? 6 : 1)
++            }
++            let format = DateFormatter()
++            format.dateFormat = "HH:mm"
++            func clock(_ time: Int) -> String { return format.string(from: Date(timeIntervalSince1970: Double(time))) }
++            let step = item.hours * 3600
++            for index in 0..<(24 / item.hours) {
++                let end = now - index * step
++                let start = end - step
++                rows.append(PeerInfoScreenLabeledValueItem(id: "ag.bucket.\(index)", label: clock(start) + " – " + clock(end),
++                    text: agDuration(item.seconds(start..<end)), action: nil, requestLayout: { interaction.requestLayout($0) }))
++            }
++        }
++    }
++    return rows
++}
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
+index 423c3ae..6d9cbcd 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
+@@ -2794,12 +2794,31 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+         self.updateAvatarDisposable.dispose()
+         self.joinChannelDisposable.dispose()
+         self.boostStatusDisposable?.dispose()
++        for observer in self.agObservers { NotificationCenter.default.removeObserver(observer) }
+         self.personalChannelsDisposable?.dispose()
+         self.autoTranslateDisposable?.dispose()
+     }
+     
++    private var agObservers: [NSObjectProtocol] = []
++    private func agUpdatePrivacy() {
++        let protect = self.data.map { peerInfoIsCopyProtected(data: $0, sharedMediaFromForumTopic: self.sharedMediaFromForumTopic) } ?? false
++        // Tag only this call so personal capture protection takes priority over the regular screenshot preference.
++        let saved = self.layer.name
++        if AGProfileOption.streamer.enabled { self.layer.name = "AGPrivateProfile" }
++        setLayerDisableScreenshots(self.layer, AGProfileOption.streamer.enabled || protect)
++        self.layer.name = saved
++    }
++
+     override func didLoad() {
+         super.didLoad()
++        self.agUpdatePrivacy()
++        self.agObservers.append(NotificationCenter.default.addObserver(forName: Notification.Name("AGProfilePrivacy"), object: nil, queue: .main) { [weak self] _ in
++            self?.agUpdatePrivacy()
++        })
++        self.agObservers.append(NotificationCenter.default.addObserver(forName: Notification.Name("AGObservationTick"), object: nil, queue: .main) { [weak self] note in
++            guard let self, self.view.window != nil, let monitor = note.object as? AGPresenceMonitor, monitor === AGPresenceMonitor.get(self.context) else { return }
++            self.requestLayout()
++        })
+                 
+         self.view.disablesInteractiveTransitionGestureRecognizerNow = { [weak self] in
+             if let strongSelf = self {
+@@ -3021,7 +3040,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+             }
+         }
+         
+-        setLayerDisableScreenshots(self.layer, peerInfoIsCopyProtected(data: data, sharedMediaFromForumTopic: self.sharedMediaFromForumTopic))
++        self.agUpdatePrivacy()
+     }
+     
+     func scrollToTop() {
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
+index 620760f..e5413d7 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
+@@ -41,6 +41,9 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
+         items[section] = []
+     }
+     
++    if case .user = data.peer {
++        items[.myProfile] = agProfileRows(data, context, interaction)
++    }
+     let setPhotoTitle: String
+     if let peer = data.peer, !peer.profileImageRepresentations.isEmpty {
+         setPhotoTitle = presentationData.strings.Settings_ChangeProfilePhoto
+diff --git a/submodules/TelegramUI/Sources/AccountContext.swift b/submodules/TelegramUI/Sources/AccountContext.swift
+index 6c1181d..b338869 100644
+--- a/submodules/TelegramUI/Sources/AccountContext.swift
++++ b/submodules/TelegramUI/Sources/AccountContext.swift
+@@ -757,6 +757,7 @@ public final class AccountContextImpl: AccountContext {
+         
+         // Ayo: optional automatic media cache cleanup
+         if sharedContext.applicationBindings.isMainApp && !temp {
++            _ = AGPresenceMonitor.get(self)
+             ayoScheduleAutoCacheCleanup(engine: self.engine, accountId: account.id)
+             self.aygraamDownloadDisposable = (aygraamDownloadsState(context: self, includeSmallLists: true)
+             |> deliverOnMainQueue).start(next: { [weak self] state in
+@@ -1098,6 +1099,25 @@ public final class AccountContextImpl: AccountContext {
+     }
+     
+     public func requestCall(peerId: EnginePeer.Id, isVideo: Bool, completion: @escaping () -> Void) {
++        if AGProfileOption.confirmCall.enabled {
++            let _ = (self.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
++            |> deliverOnMainQueue).startStandalone(next: { [weak self] peer in
++                guard let self else { return }
++                let title = isVideo ? "Начать видеозвонок?" : "Начать аудиозвонок?"
++                let alert = textAlertController(context: self, title: title, text: peer?.compactDisplayTitle ?? "Telegram", actions: [
++                    TextAlertAction(type: .genericAction, title: "Отмена", action: {}),
++                    TextAlertAction(type: .defaultAction, title: "Позвонить", action: { [weak self] in
++                        self?.agPlaceCall(peerId: peerId, isVideo: isVideo, completion: completion)
++                    })
++                ])
++                self.sharedContext.mainWindow?.present(alert, on: .root)
++            })
++            return
++        }
++        self.agPlaceCall(peerId: peerId, isVideo: isVideo, completion: completion)
++    }
++
++    private func agPlaceCall(peerId: EnginePeer.Id, isVideo: Bool, completion: @escaping () -> Void) {
+         guard let callResult = self.sharedContext.callManager?.requestCall(context: self, peerId: peerId, isVideo: isVideo, endCurrentIfAny: false) else {
+             return
+         }
+diff --git a/submodules/TelegramUI/Sources/ChatControllerOpenAttachmentMenu.swift b/submodules/TelegramUI/Sources/ChatControllerOpenAttachmentMenu.swift
+index 5940208..7bbb585 100644
+--- a/submodules/TelegramUI/Sources/ChatControllerOpenAttachmentMenu.swift
++++ b/submodules/TelegramUI/Sources/ChatControllerOpenAttachmentMenu.swift
+@@ -1462,15 +1462,20 @@ extension ChatControllerImpl {
+             let (accountPeer, limits, premiumLimits) = result
+             let isPremium = accountPeer?.isPremium ?? false
+ 
+-            strongSelf.present(legacyICloudFilePicker(theme: strongSelf.presentationData.theme, hasMultiselection: !editingMessage, documentTypes: documentTypes, completion: { [weak self] urls in
++            strongSelf.present(legacyICloudFilePicker(theme: strongSelf.presentationData.theme, mode: .import, hasMultiselection: !editingMessage, documentTypes: documentTypes, completion: { [weak self] urls in
+                 if let strongSelf = self, !urls.isEmpty {
+                     var signals: [Signal<ICloudFileDescription?, NoError>] = []
+                     for url in urls {
+-                        signals.append(iCloudFileDescription(url))
++                        signals.append(agImportedDescription(url))
+                     }
+                     strongSelf.enqueueMediaMessageDisposable.set((combineLatest(signals)
++                    |> take(1)
+                     |> deliverOnMainQueue).startStrict(next: { results in
+                         if let strongSelf = self {
++                            guard results.count == urls.count, results.allSatisfy({ $0 != nil }) else {
++                                strongSelf.present(textAlertController(context: strongSelf.context, title: "Файлы не отправлены", text: "Не удалось прочитать один из файлов. Загрузите его в «На iPhone» и выберите снова.", actions: [TextAlertAction(type: .defaultAction, title: "ОК", action: {})]), in: .window(.root))
++                                return
++                            }
+                             let replyMessageSubject = strongSelf.presentationInterfaceState.interfaceState.replyMessageSubject
+ 
+                             for item in results {
+@@ -1516,12 +1521,12 @@ extension ChatControllerImpl {
+                             }
+ 
+                             var messages: [EnqueueMessage] = []
+-                            for item in results {
++                            for (index, item) in results.enumerated() {
+                                 if let item = item {
+                                     let fileId = Int64.random(in: Int64.min ... Int64.max)
+                                     let mimeType = guessMimeTypeByFileExtension((item.fileName as NSString).pathExtension)
+                                     var previewRepresentations: [TelegramMediaImageRepresentation] = []
+-                                    if mimeType.hasPrefix("image/") || mimeType == "application/pdf" || item.audioMetadata?.hasAudioArtwork == true {
++                                    if !item.urlData.isEmpty && (mimeType.hasPrefix("image/") || mimeType == "application/pdf" || item.audioMetadata?.hasAudioArtwork == true) {
+                                         previewRepresentations.append(TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: 320, height: 320), resource: ICloudFileResource(urlData: item.urlData, thumbnail: true), progressiveSizes: [], immediateThumbnailData: nil, hasVideo: false, isPersonal: false))
+                                     }
+                                     var attributes: [TelegramMediaFileAttribute] = []
+@@ -1530,7 +1535,7 @@ extension ChatControllerImpl {
+                                         attributes.append(.Audio(isVoice: false, duration: audioMetadata.duration, title: audioMetadata.title, performer: audioMetadata.performer, waveform: nil))
+                                     }
+ 
+-                                    let file = TelegramMediaFile(fileId: EngineMedia.Id(namespace: Namespaces.Media.LocalFile, id: fileId), partialReference: nil, resource: ICloudFileResource(urlData: item.urlData, thumbnail: false), previewRepresentations: previewRepresentations, videoThumbnails: [], immediateThumbnailData: nil, mimeType: mimeType, size: Int64(item.fileSize), attributes: attributes, alternativeRepresentations: [])
++                                    let file = TelegramMediaFile(fileId: EngineMedia.Id(namespace: Namespaces.Media.LocalFile, id: fileId), partialReference: nil, resource: LocalFileReferenceMediaResource(localFilePath: urls[index].path, randomId: fileId, isUniquelyReferencedTemporaryFile: urls[index].resolvingSymlinksInPath().path.hasPrefix(FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"), size: Int64(item.fileSize)), previewRepresentations: previewRepresentations, videoThumbnails: [], immediateThumbnailData: nil, mimeType: mimeType, size: Int64(item.fileSize), attributes: attributes, alternativeRepresentations: [])
+                                     let message: EnqueueMessage = .message(text: "", attributes: [], inlineStickers: [:], mediaReference: .standalone(media: file), threadId: strongSelf.chatLocation.threadId, replyToMessageId: replyMessageSubject?.subjectModel, replyToStoryId: nil, localGroupingKey: groupingKey, correlationId: nil, bubbleUpEmojiOrStickersets: [])
+                                     messages.append(message)
+                                 }
+diff --git a/submodules/UIKitRuntimeUtils/Source/UIKitRuntimeUtils/UIKitUtils.m b/submodules/UIKitRuntimeUtils/Source/UIKitRuntimeUtils/UIKitUtils.m
+index f47aced..8314ebb 100644
+--- a/submodules/UIKitRuntimeUtils/Source/UIKitRuntimeUtils/UIKitUtils.m
++++ b/submodules/UIKitRuntimeUtils/Source/UIKitRuntimeUtils/UIKitUtils.m
+@@ -306,7 +306,7 @@ static bool ayoAllowScreenshots(void) {
+ }
+ 
+ void setLayerDisableScreenshots(CALayer * _Nonnull layer, bool disableScreenshots) {
+-    if (disableScreenshots && ayoAllowScreenshots()) {
++    if (disableScreenshots && ![layer.name isEqualToString:@"AGPrivateProfile"] && ayoAllowScreenshots()) {
+         disableScreenshots = false;
+     }
+     static UITextField *textField = nil;
