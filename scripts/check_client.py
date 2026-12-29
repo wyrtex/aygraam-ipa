@@ -28,7 +28,10 @@ def verify(path, expected):
         ui = archive.read(app + "/Frameworks/TelegramUIFramework.framework/TelegramUIFramework")
         if b"AyGraamTransferPreference" not in ui:
             raise ValueError("Transfer activity code missing")
-        print("Verified 13.5 client, widget, frameworks, startup and transfer markers")
+        for marker in (b"AGProfileRefresh", b"ag.activity.plot", b"AGPrivateProfile"):
+            if marker not in ui:
+                raise ValueError("Missing AyGraam profile component " + marker.decode())
+        print("Verified 13.5 client, widget, frameworks, startup, transfers, profile refresh, graph and field masks")
 
 
 if __name__ == "__main__":

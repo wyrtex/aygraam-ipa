@@ -77,6 +77,26 @@ jobs:
           let data = try JSONEncoder().encode(record)
           let restored = try JSONDecoder().decode(AGObservation.self, from: data)
           precondition(restored.seconds(0..<500) == 48)
+          var chart = AGObservation()
+          chart.collect = true
+          chart.record(from: -3, to: 5, now: 5)
+          chart.record(from: 3590, to: 3610, now: 3610)
+          chart.record(from: 86390, to: 86407, now: 86400)
+          let daily = chart.bins(endingAt: 86400)
+          precondition(daily.count == 24 && daily.first == 15 && daily[1] == 10 && daily.last == 10)
+          for hours in [0, 1, 3, 6, -1, 12] {
+              chart.hours = hours
+              let buckets = chart.bins(endingAt: 86400)
+              precondition(buckets.count == (hours == 3 ? 8 : (hours == 6 ? 4 : 24)))
+              precondition(buckets.reduce(0, +) == chart.seconds(0..<86400))
+          }
+          chart.clearStats()
+          precondition(chart.bins(endingAt: 86400).allSatisfy { $0 == 0 })
+          AGProfileOption.identifier.enabled = false
+          AGProfileOption.streamer.enabled = true
+          precondition(!AGProfileOption.identifier.enabled && AGProfileOption.streamer.enabled)
+          AGProfileOption.identifier.enabled = true
+          AGProfileOption.streamer.enabled = false
           record.record(from: 90000, to: 90015, now: 90015)
           precondition(record.sessions.count == 1)
           record.clearStats()

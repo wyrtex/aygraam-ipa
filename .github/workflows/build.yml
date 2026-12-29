@@ -141,12 +141,14 @@ jobs:
       - name: Compile arm64 device IPA with upstream packaging
         working-directory: upstream
         run: |
+          set -o pipefail
           python3 build-system/Make/Make.py --cacheDir="$HOME/telegram-bazel-cache" build \
             --configurationPath="$RUNNER_TEMP/aygraam-config.json" \
             --codesigningInformationPath="$RUNNER_TEMP/aygraam-build-fixtures" \
             --buildNumber="$((100000 + GITHUB_RUN_NUMBER))" \
             --configuration=release_arm64 \
-            --outputBuildArtifactsPath="$RUNNER_TEMP/aygraam-build"
+            --outputBuildArtifactsPath="$RUNNER_TEMP/aygraam-build" 2>&1 | \
+            awk '/ERROR:|error:|fatal error|FAILED|Traceback|^INFO: [0-9]+ processes/ || NR % 400 == 1 {print; fflush()} {tail[NR % 60]=$0} END {for(i=NR-59;i<=NR;i++) if(i>0) print tail[i % 60]}'
       - name: Stage compiled IPA
         run: |
           set -eu

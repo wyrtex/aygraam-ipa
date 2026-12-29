@@ -1,8 +1,8 @@
 diff --git a/submodules/AccountContext/Sources/AyoHooks.swift b/submodules/AccountContext/Sources/AyoHooks.swift
-index b63a751..1f8288f 100644
+index b63a751..23241cb 100644
 --- a/submodules/AccountContext/Sources/AyoHooks.swift
 +++ b/submodules/AccountContext/Sources/AyoHooks.swift
-@@ -6,3 +6,136 @@ import Display
+@@ -6,3 +6,183 @@ import Display
  public enum AyoHooks {
      public static var makeSettingsController: ((AccountContext) -> ViewController)?
  }
@@ -10,6 +10,7 @@ index b63a751..1f8288f 100644
 +import TelegramCore
 +import SwiftSignalKit
 +import ObjectiveC
++import UIKit
 +
 +// Owned by each main AccountContext. Only consume Telegram's existing presence stream.
 +public final class AGPresenceMonitor {
@@ -28,6 +29,9 @@ index b63a751..1f8288f 100644
 +    private var subscriptions: [String: Disposable] = [:]
 +    private var onlineUntil: [String: Int] = [:]
 +    private var started: [String: Int] = [:]
++    private var unlocked: NSObjectProtocol?
++    private var loaded = false
++    public private(set) var storageStatus = "ожидание"
 +    private var active = false
 +    private var scheduled = false
 +    private var now: Int { Int(Date().timeIntervalSince1970) }
@@ -36,16 +40,17 @@ index b63a751..1f8288f 100644
 +        self.engine = context.engine
 +        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
 +        self.path = base.appendingPathComponent("AGActivity-\(context.account.id.int64).json")
-+        if let data = try? Data(contentsOf: self.path), let decoded = try? JSONDecoder().decode([String: AGObservation].self, from: data) {
-+            self.records = decoded
++        self.loadIfNeeded()
++        self.unlocked = NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { [weak self] _ in
++            guard let self, !self.loaded else { return }
++            self.restore()
 +        }
 +        self.foreground = (context.sharedContext.applicationBindings.applicationInForeground
 +        |> deliverOnMainQueue).start(next: { [weak self] active in
 +            guard let self, self.active != active else { return }
 +            self.active = active
 +            if active {
-+                for id in Array(self.records.keys) { self.follow(id) }
-+                self.schedule()
++                self.restore()
 +            } else {
 +                if !self.records.isEmpty { self.sample() }
 +                for item in self.subscriptions.values { item.dispose() }
@@ -56,14 +61,47 @@ index b63a751..1f8288f 100644
 +        })
 +    }
 +    deinit {
++        if let unlocked = self.unlocked { NotificationCenter.default.removeObserver(unlocked) }
 +        self.foreground?.dispose()
 +        for item in self.subscriptions.values { item.dispose() }
 +    }
++    private func loadIfNeeded() {
++        guard !self.loaded else { return }
++        do {
++            let data = try Data(contentsOf: self.path)
++            self.records = try JSONDecoder().decode([String: AGObservation].self, from: data)
++        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
++            // A fresh installation has no history.
++        } catch {
++            self.storageStatus = "файл недоступен, запись приостановлена"
++            return
++        }
++        self.loaded = true
++        self.storageStatus = "доступно"
++    }
++    private func restore() {
++        self.loadIfNeeded()
++        guard self.loaded, self.active else { return }
++        for id in Array(self.records.keys) { self.follow(id) }
++        self.schedule()
++        DispatchQueue.main.async { [weak self] in
++            guard let self else { return }
++            NotificationCenter.default.post(name: Notification.Name("AGObservationTick"), object: self)
++        }
++    }
 +    private func save() {
-+        if self.records.isEmpty {
-+            try? FileManager.default.removeItem(at: self.path)
-+        } else if let data = try? JSONEncoder().encode(self.records) {
-+            try? data.write(to: self.path, options: [.atomic, .completeFileProtection])
++        guard self.loaded else { return }
++        do {
++            if self.records.isEmpty {
++                if FileManager.default.fileExists(atPath: self.path.path) { try FileManager.default.removeItem(at: self.path) }
++            } else {
++                try FileManager.default.createDirectory(at: self.path.deletingLastPathComponent(), withIntermediateDirectories: true)
++                let data = try JSONEncoder().encode(self.records)
++                try data.write(to: self.path, options: [.atomic, .completeFileProtection])
++            }
++            self.storageStatus = "доступно"
++        } catch {
++            self.storageStatus = "ошибка сохранения"
 +        }
 +    }
 +    private func follow(_ id: String) {
@@ -112,6 +150,8 @@ index b63a751..1f8288f 100644
 +        return self.records[id] ?? AGObservation()
 +    }
 +    public func change(_ id: String, _ update: (inout AGObservation) -> Void) {
++        if !self.loaded { self.restore() }
++        guard self.loaded else { return }
 +        self.advance(id, self.now)
 +        var item = self.read(id)
 +        update(&item)
@@ -138,6 +178,13 @@ index b63a751..1f8288f 100644
 +        fmt.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : "dd.MM HH:mm"
 +        return "Замечен в сети · " + fmt.string(from: date)
 +    }
++}
++
++
++// Only counts and status flags, in memory. No peer data or history in diagnostics.
++public enum AGProfileDiagnostics {
++    public static var renderedFields: Int?
++    public static var maskAvailable: Bool?
 +}
 diff --git a/submodules/ChatListUI/Sources/ChatListController.swift b/submodules/ChatListUI/Sources/ChatListController.swift
 index 4ac5340..8e752cc 100644
@@ -300,10 +347,45 @@ index 091f98e..fd1ef45 100644
      }
      legacyController.bindHost(DocumentPickerHostViewController())
 diff --git a/submodules/SettingsUI/Sources/AyoSettingsController.swift b/submodules/SettingsUI/Sources/AyoSettingsController.swift
-index 5732c98..cf43bf7 100644
+index 5732c98..a377f8f 100644
 --- a/submodules/SettingsUI/Sources/AyoSettingsController.swift
 +++ b/submodules/SettingsUI/Sources/AyoSettingsController.swift
-@@ -168,6 +168,7 @@ public func ayoSettingsController(context: AccountContext) -> ViewController {
+@@ -136,19 +136,31 @@ private func ayoListController(context: AccountContext, title: String, sectionsB
+         refresh.set(counter)
+     }
+ 
+-    var argumentsRef: AyoArguments?
++    weak var argumentsRef: AyoArguments?
+     let arguments = AyoArguments(toggle: { key, value in
+         toggle(key, value)
+         reload()
+     }, select: { key in
+         if let argumentsRef {
+             select(key, argumentsRef)
++            if key == "ag.refresh" { reload() }
+         }
+     })
+     argumentsRef = arguments
+ 
+-    let signal = combineLatest(queue: .mainQueue(), context.sharedContext.presentationData, refresh.get())
+-    |> map { presentationData, _ -> (ItemListControllerState, (ItemListNodeState, Any)) in
++    let foreground = Signal<Bool, NoError> { subscriber in
++        subscriber.putNext(true)
++        let observers = [UIApplication.didBecomeActiveNotification, Notification.Name("AGProfileRefresh")].map { name in
++            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
++                subscriber.putNext(true)
++            }
++        }
++        return ActionDisposable {
++            for observer in observers { NotificationCenter.default.removeObserver(observer) }
++        }
++    }
++    let signal = combineLatest(queue: .mainQueue(), context.sharedContext.presentationData, refresh.get(), foreground)
++    |> map { presentationData, _, _ -> (ItemListControllerState, (ItemListNodeState, Any)) in
+         var presentationData = presentationData
+         presentationData = presentationData.withUpdated(theme: presentationData.theme.withModalBlocksBackground())
+         let controllerState = ItemListControllerState(presentationData: ItemListPresentationData(presentationData), title: .text(title), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back))
+@@ -168,6 +180,7 @@ public func ayoSettingsController(context: AccountContext) -> ViewController {
      let sections: () -> [AyoSection] = {
          return [
              AyoSection(rows: [
@@ -311,7 +393,26 @@ index 5732c98..cf43bf7 100644
                  .disclosure(key: "open:ghost", title: "Режим призрака", label: AyuSettings.ghostModeEnabled ? "Вкл" : "", icon: icon),
                  .disclosure(key: "open:spy", title: "Шпион", label: "", icon: icon),
                  .disclosure(key: "open:custom", title: "Кастомизация", label: "", icon: icon),
-@@ -187,6 +188,7 @@ public func ayoSettingsController(context: AccountContext) -> ViewController {
+@@ -175,18 +188,25 @@ public func ayoSettingsController(context: AccountContext) -> ViewController {
+                 .disclosure(key: "open:appearance", title: "Оформление", label: "", icon: icon),
+             ]),
+             AyoSection(rows: [
+-                .footer("AyGraam — форк Telegram с приватностью и кастомизацией. Часть изменений применяется после перезапуска приложения."),
++                .header("Диагностика AyGraam"),
++                .action(key: "ag.refresh", title: "Обновить данные профиля", destructive: false),
++                .footer(agDiagnostics(context)),
+             ]),
+         ]
+     }
+ 
+     let controller = ayoListController(context: context, title: "Настройки AyGraam", sectionsBuilder: sections, toggle: { _, _ in }, select: { key, _ in
++        if key == "ag.refresh" {
++            NotificationCenter.default.post(name: Notification.Name("AGProfileRefresh"), object: nil)
++            return
++        }
+         guard key.hasPrefix("open:") else {
+             return
+         }
          let target = String(key.dropFirst("open:".count))
          let sub: ViewController
          switch target {
@@ -319,10 +420,25 @@ index 5732c98..cf43bf7 100644
          case "ghost": sub = ayoGhostController(context: context)
          case "spy": sub = ayoSpyController(context: context)
          case "custom": sub = ayoCustomController(context: context)
-@@ -202,6 +204,37 @@ public func ayoSettingsController(context: AccountContext) -> ViewController {
+@@ -202,6 +222,52 @@ public func ayoSettingsController(context: AccountContext) -> ViewController {
  
  // MARK: - Ghost mode
  
++private func agDiagnostics(_ context: AccountContext) -> String {
++    func flag(_ value: Bool) -> String { return value ? "вкл" : "выкл" }
++    let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
++    let count = AGProfileDiagnostics.renderedFields.map { String($0) } ?? "профиль ещё не открыт"
++    let capture = AGProfileDiagnostics.maskAvailable.map { $0 ? "слой настроен" : "локальная маска" } ?? "нет проверки"
++    let storage = AGPresenceMonitor.get(context).storageStatus
++    return [
++        "Сборка \(build) · полей при последнем обновлении — \(count)",
++        "ID \(flag(AGProfileOption.identifier.enabled)) · DC \(flag(AGProfileOption.photoDC.enabled)) · дата регистрации \(flag(AGProfileOption.registration.enabled))",
++        "Стример \(flag(AGProfileOption.streamer.enabled)) · \(capture)",
++        "История онлайна — \(storage)",
++        "Призрак \(flag(AyuSettings.ghostModeEnabled)) · секунды \(flag(AyuSettings.showSeconds))"
++    ].joined(separator: "\n")
++}
++
 +private func agProfilesController(context: AccountContext) -> ViewController {
 +    func row(_ key: AGProfileOption, _ name: String) -> AyoRow {
 +        return .toggle(key: key.rawValue, title: name, value: key.enabled)
@@ -342,7 +458,7 @@ index 5732c98..cf43bf7 100644
 +                .header("Безопасность"),
 +                row(.confirmCall, "Подтверждать вызов"),
 +                row(.streamer, "Режим стримера"),
-+                .footer("Режим стримера скрывает экран профиля при захвате экрана. Проверьте на тестовом скриншоте перед эфиром. Другие экраны и всплывающие окна могут быть видны.")
++                .footer("При захвате экрана маскируются значения полей и заголовок профиля. Аватар, публикации и другие экраны видны. Перед эфиром проверьте снимок и запись на тестовых данных.")
 +            ]),
 +            AyoSection(rows: [
 +                .header("Активность"),
@@ -358,10 +474,10 @@ index 5732c98..cf43bf7 100644
      let sections: () -> [AyoSection] = {
          return [
 diff --git a/submodules/TelegramCore/Sources/AyuSettings.swift b/submodules/TelegramCore/Sources/AyuSettings.swift
-index 36ee1d0..1aae901 100644
+index 36ee1d0..2c4e010 100644
 --- a/submodules/TelegramCore/Sources/AyuSettings.swift
 +++ b/submodules/TelegramCore/Sources/AyuSettings.swift
-@@ -171,3 +171,72 @@ public enum AyuSettings {
+@@ -171,3 +171,78 @@ public enum AyuSettings {
          }
      }
  }
@@ -375,9 +491,7 @@ index 36ee1d0..1aae901 100644
 +        }
 +        nonmutating set {
 +            UserDefaults.standard.set(newValue, forKey: "aygraam.profile." + rawValue)
-+            if self == .streamer {
-+                NotificationCenter.default.post(name: Notification.Name("AGProfilePrivacy"), object: nil)
-+            }
++            NotificationCenter.default.post(name: Notification.Name("AGProfileRefresh"), object: nil)
 +        }
 +    }
 +
@@ -428,6 +542,14 @@ index 36ee1d0..1aae901 100644
 +            sessions.append(from..<to)
 +        }
 +    }
++    public var stepHours: Int { hours == 3 || hours == 6 ? hours : 1 }
++    public func bins(endingAt now: Int) -> [Int] {
++        let step = stepHours * 3600
++        return (0..<(86400 / step)).map { index in
++            let start = now - 86400 + index * step
++            return seconds(start..<(start + step))
++        }
++    }
 +    public func seconds(_ window: Range<Int>) -> Int {
 +        return sessions.reduce(0) { sum, span in
 +            sum + max(0, min(window.upperBound, span.upperBound) - max(window.lowerBound, span.lowerBound))
@@ -454,11 +576,291 @@ index 939dbdb..ee0c4a3 100644
          if let proxyButton = self.proxyButton {
              result.append(proxyButton)
          }
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/AGActivityChart.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/AGActivityChart.swift
+new file mode 100644
+index 0000000..e1c0c66
+--- /dev/null
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/AGActivityChart.swift
+@@ -0,0 +1,151 @@
++import Foundation
++import UIKit
++import Display
++import AsyncDisplayKit
++import AccountContext
++import TelegramPresentationData
++
++final class AGActivityChartItem: PeerInfoScreenItem {
++    let id: AnyHashable = "ag.activity.plot"
++    let values: [Int]
++    let end: Int
++
++    init(values: [Int], end: Int) {
++        self.values = values
++        self.end = end
++    }
++
++    func node() -> PeerInfoScreenItemNode { return AGActivityChartNode() }
++}
++
++private final class AGActivityChartNode: PeerInfoScreenItemNode {
++    private let plot = AGActivityPlot(frame: .zero)
++
++    override func update(context: AccountContext, width: CGFloat, safeInsets: UIEdgeInsets, presentationData: PresentationData, item: PeerInfoScreenItem, topItem: PeerInfoScreenItem?, bottomItem: PeerInfoScreenItem?, hasCorners: Bool, transition: ContainedViewLayoutTransition) -> CGFloat {
++        guard let item = item as? AGActivityChartItem else { return 0 }
++        if plot.superview == nil { self.view.addSubview(plot) }
++        plot.frame = CGRect(x: safeInsets.left + 12, y: 0, width: max(0, width - safeInsets.left - safeInsets.right - 24), height: 174)
++        plot.configure(item, presentationData)
++        return 182
++    }
++}
++
++private final class AGActivityPlot: UIView {
++    private var values: [Int] = []
++    private var end = 0
++    private var selected: Int?
++    private var accent = UIColor.blue
++    private var secondary = UIColor.gray
++    private let format = DateFormatter()
++    private var area: CGRect { CGRect(x: 8, y: 36, width: max(1, bounds.width - 16), height: 109) }
++
++    override init(frame: CGRect) {
++        super.init(frame: frame)
++        format.dateFormat = "HH:mm"
++        isOpaque = false
++        contentMode = .redraw
++        isAccessibilityElement = true
++        accessibilityLabel = "Наблюдения за последние 24 часа"
++        accessibilityTraits = .adjustable
++        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(pick(_:))))
++    }
++
++    required init?(coder: NSCoder) { return nil }
++
++    func configure(_ item: AGActivityChartItem, _ data: PresentationData) {
++        if values.count != item.values.count { selected = nil }
++        values = item.values
++        end = item.end
++        accent = data.theme.list.itemAccentColor
++        secondary = data.theme.list.itemSecondaryTextColor
++        refresh()
++    }
++
++    private func time(_ timestamp: Int) -> String {
++        return format.string(from: Date(timeIntervalSince1970: Double(timestamp)))
++    }
++
++    private func refresh() {
++        if let i = selected, values.indices.contains(i) {
++            let step = 86400 / values.count
++            let start = end - 86400 + i * step
++            let value = values[i] > 0 ? agDuration(values[i]) : "нет данных"
++            accessibilityValue = time(start) + " – " + time(start + step) + "  ·  " + value
++        } else {
++            accessibilityValue = values.contains(where: { $0 > 0 }) ? "Нажмите на график, чтобы выбрать период" : "Нет наблюдений за 24 ч"
++        }
++        setNeedsDisplay()
++    }
++
++    @objc private func pick(_ recognizer: UITapGestureRecognizer) {
++        guard !values.isEmpty else { return }
++        let x = (recognizer.location(in: self).x - area.minX) / area.width
++        let index = min(values.count - 1, max(0, Int(x * CGFloat(values.count))))
++        selected = selected == index ? nil : index
++        refresh()
++    }
++
++    override func accessibilityIncrement() {
++        guard !values.isEmpty else { return }
++        selected = min(values.count - 1, (selected ?? -1) + 1)
++        refresh()
++    }
++
++    override func accessibilityDecrement() {
++        guard !values.isEmpty else { return }
++        selected = max(0, (selected ?? values.count) - 1)
++        refresh()
++    }
++
++    override func draw(_ rect: CGRect) {
++        guard !values.isEmpty, bounds.width > 40 else { return }
++        let box = area
++        let step = box.width / CGFloat(values.count)
++        let peak = max(60, ((values.max() ?? 0) + 59) / 60 * 60)
++        func label(_ value: String, x: CGFloat, y: CGFloat, size: CGFloat, color: UIColor) {
++            let attrs: [NSAttributedString.Key: Any] = [.foregroundColor: color, .font: UIFont.systemFont(ofSize: size, weight: .medium)]
++            let width = (value as NSString).size(withAttributes: attrs).width
++            let left = max(0, min(x - width / 2, bounds.width - width))
++            (value as NSString).draw(at: CGPoint(x: left, y: y), withAttributes: attrs)
++        }
++        label(accessibilityValue ?? "", x: box.midX, y: 4, size: 12, color: selected == nil ? secondary : accent)
++        let grid = UIBezierPath()
++        for i in 0...4 {
++            let x = box.minX + box.width * CGFloat(i) / 4
++            grid.move(to: CGPoint(x: x, y: box.minY))
++            grid.addLine(to: CGPoint(x: x, y: box.maxY))
++            label(time(end - (4 - i) * 21600), x: x, y: box.maxY + 8, size: 11, color: secondary)
++        }
++        for i in 0...2 {
++            let y = box.minY + box.height * CGFloat(i) / 2
++            grid.move(to: CGPoint(x: box.minX, y: y))
++            grid.addLine(to: CGPoint(x: box.maxX, y: y))
++        }
++        secondary.withAlphaComponent(0.2).setStroke()
++        grid.lineWidth = 0.75
++        grid.stroke()
++        let path = UIBezierPath()
++        path.move(to: CGPoint(x: box.minX, y: box.maxY))
++        for (i, value) in values.enumerated() {
++            let x = box.minX + CGFloat(i) * step
++            let y = box.maxY - box.height * CGFloat(value) / CGFloat(peak)
++            if selected == i {
++                accent.withAlphaComponent(0.17).setFill()
++                UIBezierPath(rect: CGRect(x: x, y: box.minY, width: step, height: box.height)).fill()
++            }
++            path.addLine(to: CGPoint(x: x, y: y))
++            path.addLine(to: CGPoint(x: x + step, y: y))
++        }
++        path.lineWidth = 2
++        path.lineJoinStyle = .round
++        accent.setStroke()
++        path.stroke()
++        path.addLine(to: CGPoint(x: box.maxX, y: box.maxY))
++        path.close()
++        accent.withAlphaComponent(0.14).setFill()
++        path.fill()
++        if selected == nil && values.contains(where: { $0 > 0 }) {
++            label("\(peak / 60) мин", x: 24, y: box.minY + 4, size: 11, color: secondary)
++        }
++    }
++}
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/AGFieldMask.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/AGFieldMask.swift
+new file mode 100644
+index 0000000..6d2a220
+--- /dev/null
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/AGFieldMask.swift
+@@ -0,0 +1,79 @@
++import UIKit
++import AccountContext
++import UIKitRuntimeUtils
++
++// A synthetic mosaic never contains a downsampled copy of the personal data.
++// The original and a solid backing are omitted by the compositor during capture.
++// No snapshots of the text are retained, even when a row is reused.
++final class AGFieldMask {
++    private weak var target: CALayer?
++    private var ownsProtection = false
++    private let pixels = CALayer()
++    private let backing = CALayer()
++    private var applied = false
++
++    private static let pattern: CGImage? = {
++        let format = UIGraphicsImageRendererFormat()
++        format.scale = 1
++        format.opaque = true
++        return UIGraphicsImageRenderer(size: CGSize(width: 32, height: 8), format: format).image { context in
++            for y in 0..<8 {
++                for x in 0..<32 {
++                    let tone = CGFloat((x * 31 + y * 13 + x * y * 3) % 11) / 100
++                    UIColor(red: 0.43 + tone, green: 0.48 + tone, blue: 0.57 + tone, alpha: 1).setFill()
++                    context.fill(CGRect(x: CGFloat(x), y: CGFloat(y), width: 1, height: 1))
++                }
++            }
++        }.cgImage
++    }()
++
++    private func protect(_ layer: CALayer) -> Bool {
++        let saved = layer.name
++        layer.name = "AGPrivateProfile"
++        setLayerDisableScreenshots(layer, true)
++        layer.name = saved
++        return getLayerDisableScreenshots(layer)
++    }
++
++    func update(_ layer: CALayer?, frame: CGRect, enabled: Bool, color: UIColor) {
++        if !enabled && target == nil && pixels.superlayer == nil { return }
++        CATransaction.begin()
++        CATransaction.setDisableActions(true)
++        defer { CATransaction.commit() }
++        if !enabled || target !== layer || frame.isEmpty || layer?.superlayer == nil {
++            if ownsProtection, let target = self.target { setLayerDisableScreenshots(target, false) }
++            ownsProtection = false
++            target = nil
++            pixels.removeFromSuperlayer()
++            backing.removeFromSuperlayer()
++        }
++        guard enabled, !frame.isEmpty, let layer, let parent = layer.superlayer else { return }
++        if target !== layer || pixels.superlayer !== parent {
++            target = layer
++            let existing = getLayerDisableScreenshots(layer)
++            let secured = existing || protect(layer)
++            ownsProtection = ownsProtection || (!existing && secured)
++            applied = secured && protect(backing)
++            if !applied || AGProfileDiagnostics.maskAvailable == nil {
++                AGProfileDiagnostics.maskAvailable = applied
++            }
++            pixels.backgroundColor = UIColor.gray.cgColor
++            pixels.contents = AGFieldMask.pattern
++            pixels.magnificationFilter = .nearest
++            pixels.contentsGravity = .resize
++            pixels.masksToBounds = true
++            pixels.cornerRadius = 4
++            if applied {
++                parent.insertSublayer(pixels, below: layer)
++                parent.insertSublayer(backing, below: layer)
++            } else {
++                // If this iOS version lacks the secure layer, also redact locally.
++                parent.insertSublayer(pixels, above: layer)
++            }
++        }
++        backing.backgroundColor = color.withAlphaComponent(1).cgColor
++        backing.frame = frame.insetBy(dx: -2, dy: -1)
++        backing.cornerRadius = 5
++        pixels.frame = applied ? frame : frame.insetBy(dx: -3, dy: -2)
++    }
++}
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/ListItems/PeerInfoScreenLabeledValueItem.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/ListItems/PeerInfoScreenLabeledValueItem.swift
+index bc9b6d6..9ab4c5d 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/ListItems/PeerInfoScreenLabeledValueItem.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/ListItems/PeerInfoScreenLabeledValueItem.swift
+@@ -161,6 +161,9 @@ private final class PeerInfoScreenLabeledValueItemNode: PeerInfoScreenItemNode {
+     private let maskNode: ASImageNode
+     private let labelNode: ImmediateTextNode
+     private let rightLabelNode: ImmediateTextNode
++    private let agMain = AGFieldMask()
++    private let agMore = AGFieldMask()
++    private let agSpoiler = AGFieldMask()
+     private var spoilerTextNode: ImmediateTextNodeWithEntities?
+     private let textNode: ImmediateTextNodeWithEntities
+     private let additionalTextNode: ImmediateTextNode
+@@ -971,6 +974,12 @@ private final class PeerInfoScreenLabeledValueItemNode: PeerInfoScreenItemNode {
+             }
+         }
+         
++        let key = item.id.base as? String ?? ""
++        let redact = AGProfileOption.streamer.enabled && !["ag.time", "ag.stats", "ag.total", "ag.interval"].contains(key)
++        let card = presentationData.theme.list.itemBlocksBackgroundColor
++        self.agMain.update(self.textNode.layer, frame: textFrame, enabled: redact, color: card)
++        self.agMore.update(self.additionalTextNode.layer, frame: additionalTextFrame, enabled: redact, color: card)
++        self.agSpoiler.update(self.spoilerTextNode?.layer, frame: textFrame, enabled: redact, color: card)
+         return height
+     }
+     
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
-index e0f1b15..c3d5861 100644
+index e0f1b15..1912c12 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
-@@ -1379,7 +1379,11 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+@@ -90,6 +90,10 @@ let TitleNodeStateRegular = 0
+ let TitleNodeStateExpanded = 1
+ 
+ final class PeerInfoHeaderNode: ASDisplayNode {
++    private let agName = AGFieldMask()
++    private let agHandle = AGFieldMask()
++    private let agContact = AGFieldMask()
++    private let agCompactName = AGFieldMask()
+     private var context: AccountContext
+     private let isPremiumDisabled: Bool
+     private weak var controller: PeerInfoScreenImpl?
+@@ -1379,7 +1383,11 @@ final class PeerInfoHeaderNode: ASDisplayNode {
                      subtitleColor = UIColor.white
                  }
                  
@@ -471,8 +873,26 @@ index e0f1b15..c3d5861 100644
                  subtitleAttributes = MultiScaleTextState.Attributes(font: Font.regular(17.0), color: subtitleColor)
                  smallSubtitleAttributes = MultiScaleTextState.Attributes(font: Font.regular(16.0), color: .white, shadowColor: titleShadowColor)
                  if statusData.hasHiddenCommunityPrefix {
+@@ -2869,6 +2877,17 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+             self.updateAvatarMask(transition: .immediate)
+         }
+         
++        // MultiScaleTextNode is centered inside a zero-sized, transformed container.
++        func maskFrame(_ frame: CGRect) -> CGRect {
++            return CGRect(x: -frame.width / 2, y: -frame.height / 2, width: frame.width, height: frame.height)
++        }
++        let redact = AGProfileOption.streamer.enabled
++        let card = presentationData.theme.list.itemBlocksBackgroundColor
++        self.agName.update(self.titleNode.layer, frame: maskFrame(rawTitleFrame), enabled: redact && !displayStandardTitle, color: card)
++        self.agHandle.update(self.usernameNode.layer, frame: maskFrame(rawUsernameFrame), enabled: redact && !usernameString.text.isEmpty, color: card)
++        self.agContact.update(self.subtitleNode.layer, frame: maskFrame(rawSubtitleFrame), enabled: redact && isSettings, color: card)
++        let compact = self.standardTitle?.view
++        self.agCompactName.update(compact?.layer, frame: compact?.frame ?? .zero, enabled: redact && displayStandardTitle, color: card)
+         return resolvedHeight
+     }
+     
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift
-index 7dcf0dc..486c6a4 100644
+index 7dcf0dc..892ed9f 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift
 @@ -78,6 +78,8 @@ func infoItems(
@@ -488,14 +908,14 @@ index 7dcf0dc..486c6a4 100644
          if let sectionItems = items[section], !sectionItems.isEmpty {
              result.append((section, sectionItems))
          }
-+        if section == .peerInfo, data.threadData == nil, case let .user(user) = data.peer {
++        if section == .peerInfo, case let .user(user) = data.peer {
 +            let activity = agActivityRows(user, context, interaction)
 +            if !activity.isEmpty { result.append((AnyHashable("ag.activity"), activity)) }
 +        }
      }
      return result
  }
-@@ -1907,3 +1913,132 @@ func editingItems(data: PeerInfoScreenData?, boostStatus: ChannelBoostStatus?, s
+@@ -1907,3 +1913,124 @@ func editingItems(data: PeerInfoScreenData?, boostStatus: ChannelBoostStatus?, s
      }
      return result
  }
@@ -529,7 +949,7 @@ index 7dcf0dc..486c6a4 100644
 +}
 +
 +func agProfileRows(_ data: PeerInfoScreenData, _ context: AccountContext, _ interaction: PeerInfoInteraction) -> [PeerInfoScreenItem] {
-+    guard let peer = data.peer, data.threadData == nil else { return [] }
++    guard let peer = data.peer else { return [] }
 +    let id = String(peer.id.id._internalGetInt64Value())
 +    var rows: [PeerInfoScreenItem] = []
 +    func field(_ key: String, _ label: String, _ text: String, _ tap: (() -> Void)? = nil) {
@@ -576,10 +996,11 @@ index 7dcf0dc..486c6a4 100644
 +            field("joined", "Вы вступили", agProfileDate(joined))
 +        }
 +    }
++    AGProfileDiagnostics.renderedFields = rows.count
 +    return rows
 +}
 +
-+private func agDuration(_ seconds: Int) -> String {
++func agDuration(_ seconds: Int) -> String {
 +    if seconds >= 3600 { return "\(seconds / 3600) ч \(seconds % 3600 / 60) мин" }
 +    if seconds >= 60 { return "\(seconds / 60) мин \(seconds % 60) с" }
 +    return seconds == 0 ? "—" : "\(seconds) с"
@@ -611,28 +1032,19 @@ index 7dcf0dc..486c6a4 100644
 +            $0.expanded.toggle()
 +        }
 +        if item.expanded {
-+            control("interval", "Шаг таблицы · нажмите для смены", "\(item.hours) ч") {
-+                $0.hours = $0.hours == 1 ? 3 : ($0.hours == 3 ? 6 : 1)
++            control("interval", "Шаг графика · нажмите для смены", "\(item.stepHours) ч") {
++                $0.hours = $0.stepHours == 1 ? 3 : ($0.stepHours == 3 ? 6 : 1)
 +            }
-+            let format = DateFormatter()
-+            format.dateFormat = "HH:mm"
-+            func clock(_ time: Int) -> String { return format.string(from: Date(timeIntervalSince1970: Double(time))) }
-+            let step = item.hours * 3600
-+            for index in 0..<(24 / item.hours) {
-+                let end = now - index * step
-+                let start = end - step
-+                rows.append(PeerInfoScreenLabeledValueItem(id: "ag.bucket.\(index)", label: clock(start) + " – " + clock(end),
-+                    text: agDuration(item.seconds(start..<end)), action: nil, requestLayout: { interaction.requestLayout($0) }))
-+            }
++            rows.append(AGActivityChartItem(values: item.bins(endingAt: now), end: now))
 +        }
 +    }
 +    return rows
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
-index 423c3ae..6d9cbcd 100644
+index 423c3ae..b6f0358 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
-@@ -2794,12 +2794,31 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -2794,12 +2794,30 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
          self.updateAvatarDisposable.dispose()
          self.joinChannelDisposable.dispose()
          self.boostStatusDisposable?.dispose()
@@ -644,19 +1056,18 @@ index 423c3ae..6d9cbcd 100644
 +    private var agObservers: [NSObjectProtocol] = []
 +    private func agUpdatePrivacy() {
 +        let protect = self.data.map { peerInfoIsCopyProtected(data: $0, sharedMediaFromForumTopic: self.sharedMediaFromForumTopic) } ?? false
-+        // Tag only this call so personal capture protection takes priority over the regular screenshot preference.
-+        let saved = self.layer.name
-+        if AGProfileOption.streamer.enabled { self.layer.name = "AGPrivateProfile" }
-+        setLayerDisableScreenshots(self.layer, AGProfileOption.streamer.enabled || protect)
-+        self.layer.name = saved
++        setLayerDisableScreenshots(self.layer, protect)
 +    }
 +
      override func didLoad() {
          super.didLoad()
 +        self.agUpdatePrivacy()
-+        self.agObservers.append(NotificationCenter.default.addObserver(forName: Notification.Name("AGProfilePrivacy"), object: nil, queue: .main) { [weak self] _ in
-+            self?.agUpdatePrivacy()
-+        })
++        for name in [Notification.Name("AGProfileRefresh"), UIApplication.didBecomeActiveNotification] {
++            self.agObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
++                self?.agUpdatePrivacy()
++                self?.requestLayout()
++            })
++        }
 +        self.agObservers.append(NotificationCenter.default.addObserver(forName: Notification.Name("AGObservationTick"), object: nil, queue: .main) { [weak self] note in
 +            guard let self, self.view.window != nil, let monitor = note.object as? AGPresenceMonitor, monitor === AGPresenceMonitor.get(self.context) else { return }
 +            self.requestLayout()
@@ -664,7 +1075,7 @@ index 423c3ae..6d9cbcd 100644
                  
          self.view.disablesInteractiveTransitionGestureRecognizerNow = { [weak self] in
              if let strongSelf = self {
-@@ -3021,7 +3040,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -3021,7 +3039,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
              }
          }
          
@@ -776,6 +1187,22 @@ index 5940208..7bbb585 100644
                                      let message: EnqueueMessage = .message(text: "", attributes: [], inlineStickers: [:], mediaReference: .standalone(media: file), threadId: strongSelf.chatLocation.threadId, replyToMessageId: replyMessageSubject?.subjectModel, replyToStoryId: nil, localGroupingKey: groupingKey, correlationId: nil, bubbleUpEmojiOrStickersets: [])
                                      messages.append(message)
                                  }
+diff --git a/submodules/TelegramUI/Sources/SharedAccountContext.swift b/submodules/TelegramUI/Sources/SharedAccountContext.swift
+index 2287ce8..de12c9c 100644
+--- a/submodules/TelegramUI/Sources/SharedAccountContext.swift
++++ b/submodules/TelegramUI/Sources/SharedAccountContext.swift
+@@ -5620,9 +5620,8 @@ private func profileScreenRoute(context: AccountContext, peer: EnginePeer) -> Pr
+     let appConfigurationValue: (String) -> Any? = { key in
+         return context.getAppConfigValue(key)
+     }
+-    if ProfileV2Killswitch.opensProfileV2(debugFlag: context.sharedContext.immediateExperimentalUISettings.profileV2, botHasProfileWidget: false, appConfigurationValue: appConfigurationValue) {
+-        return .v2
+-    }
++    // Keep ordinary profiles on the renderer with AyGraam fields and capture masks.
++    // Bot widget pages still need their dedicated renderer.
+     if case let .user(user) = peer, user.botInfo != nil, ProfileV2Killswitch.opensProfileV2(debugFlag: false, botHasProfileWidget: true, appConfigurationValue: appConfigurationValue) {
+         return .v2IfBotWidgetPage
+     }
 diff --git a/submodules/UIKitRuntimeUtils/Source/UIKitRuntimeUtils/UIKitUtils.m b/submodules/UIKitRuntimeUtils/Source/UIKitRuntimeUtils/UIKitUtils.m
 index f47aced..8314ebb 100644
 --- a/submodules/UIKitRuntimeUtils/Source/UIKitRuntimeUtils/UIKitUtils.m
